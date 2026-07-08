@@ -1,8 +1,19 @@
 # 🦄 Unicorn Ice Cream Dash 🍦
 
-A cute browser game! Help the unicorn collect every ice cream and gallop
-through the bunny forest to reach the candy castle — while dodging thorn
-bushes and grumpy bees.
+A cute browser game! Help the unicorn collect ice creams and gallop through
+**four magical worlds** to reach the candy castle at the end of each — while
+dodging thorn bushes and grumpy bees, and being kind to the bunnies.
+
+## The four worlds
+
+Each world has its own scenery, colours and drifting weather:
+
+1. 🌳 **Bunny Forest** — sunny green woodland
+2. 🍭 **Candy Kingdom** — pink lollipop trees and floating petals
+3. ❄️ **Frostberry Snow** — snowy pines under falling snow
+4. 🌙 **Twilight Glade** — a dusky meadow lit by the moon and fireflies
+
+Bees buzz a little faster and obstacles pack a little tighter as you go.
 
 ## Play
 
@@ -28,15 +39,19 @@ On phones and tablets, on-screen touch buttons appear automatically.
 
 ## Goal
 
-- 🍦 Collect as many of the 30 ice creams as you can — 3 stars for all of them!
-- 🏰 Reach the pink castle at the end of the forest.
-- 💔 You have 3 hearts. Thorn bushes and bees each cost one — after a hit
-  you're briefly invincible.
-- 🐰 The bunnies are friendly. Say hi!
+- 🍦 Collect as many ice creams as you can in each world — 3 stars for a full,
+  gentle run!
+- 🏰 Reach the pink castle at the end of every world to advance to the next.
+- 💔 You have 3 hearts (refilled each world). Thorn bushes and bees each cost
+  one — after a hit you're briefly invincible.
+- 🐰 **Be gentle with the bunnies!** They're friends. Trampling a bunny on the
+  ground startles it and costs you an ice cream, and it dents your star
+  rating — so **jump over them** instead. Clear a world without upsetting a
+  single bunny for the kindest run.
 
 ## Tech
 
 Plain HTML5 canvas + vanilla JavaScript in a single file. All art is drawn
 procedurally on the canvas (no image assets) and sound effects are synthesized
-with the Web Audio API. The level layout is generated from a seeded RNG so
+with the Web Audio API. Each world is generated from its own seeded RNG so
 every playthrough is the same fair course.

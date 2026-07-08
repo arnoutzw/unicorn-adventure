@@ -95,7 +95,7 @@ function mulberry32(a) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const rng = mulberry32(20260708);
+let rng = mulberry32(20260708);
 const R = (lo, hi) => lo + rng() * (hi - lo);
 
 /* ---------------------------- audio ---------------------------- */
@@ -128,6 +128,7 @@ const sfx = {
   win()    { [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.28, "triangle", 0.12, i * 0.13)); },
   lose()   { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.3, "triangle", 0.1, i * 0.18)); },
   hop()    { tone(300, 0.05, "sine", 0.02); },
+  bunny()  { tone(1250, 0.07, "sine", 0.13, 0, 120); tone(760, 0.16, "sine", 0.11, 0.06, -240); },
 };
 
 /* ---------------------------- input ---------------------------- */
@@ -162,21 +163,120 @@ bindTouch("btnL", "ArrowLeft");
 bindTouch("btnR", "ArrowRight");
 bindTouch("btnJ", "jump");
 
-/* ---------------------------- level ---------------------------- */
+/* ---------------------------- themed worlds ---------------------------- */
+/* Each level uses a theme that recolors the sky, ground, trees and clouds,
+   picks a tree style, and adds its own drifting ambient weather. */
+const THEMES = {
+  forest: {
+    name: "Bunny Forest",
+    sky: ["#aee3ff", "#d8f1ff", "#fdf0ff"],
+    orb: "sun", orbCol: ["#ffe9a3", "#ffdf7e"],
+    cloud: "rgba(255,255,255,.92)",
+    treeFar: ["#79b791", "#8fc6a0"],
+    ground: ["#8fd274", "#6dbb58"],
+    trunk: "#9c6b4a",
+    leaf: ["#5fae74", "#74c286"],
+    pine: ["#4f9d69", "#5fae74"],
+    treeStyle: "forest", pineChance: 0.45,
+    flowers: ["#ff8fb5", "#ffd166", "#c39bff", "#7fd8ff"],
+    weather: "none",
+  },
+  candy: {
+    name: "Candy Kingdom",
+    sky: ["#ffcdeb", "#ffe0f1", "#fff3f8"],
+    orb: "sun", orbCol: ["#fff0a8", "#ffe27a"],
+    cloud: "rgba(255,242,250,.95)",
+    treeFar: ["#f2a6cf", "#f6bcda"],
+    ground: ["#ffc2e1", "#f39bcb"],
+    trunk: "#ffffff",
+    leaf: ["#ff8fc0", "#ffa6d4"],
+    pine: ["#c9a0ff", "#d8b6ff"],
+    treeStyle: "candy", pineChance: 0,
+    flowers: ["#ff6fae", "#ffd166", "#8ce0ff", "#c39bff"],
+    weather: "petal",
+  },
+  winter: {
+    name: "Frostberry Snow",
+    sky: ["#cfeaff", "#e6f4ff", "#f8fbff"],
+    orb: "sun", orbCol: ["#fff6d8", "#ffeaa8"],
+    cloud: "rgba(255,255,255,.95)",
+    treeFar: ["#bcd6e8", "#cfe4f1"],
+    ground: ["#f3f8ff", "#dbe9f6"],
+    trunk: "#8f7a68",
+    leaf: ["#7fae8f", "#93bfa0"],
+    pine: ["#5f9d7a", "#6fae88"],
+    treeStyle: "snow", pineChance: 1,
+    flowers: ["#bfe6ff", "#ffffff", "#dfc8ff", "#a9d8ff"],
+    weather: "snow",
+  },
+  twilight: {
+    name: "Twilight Glade",
+    sky: ["#37285f", "#7a4a9e", "#ff9a76"],
+    orb: "moon", orbCol: ["#fbf3d0", "#eadfb0"],
+    cloud: "rgba(120,110,175,.5)",
+    treeFar: ["#463b74", "#564a8c"],
+    ground: ["#5c7d58", "#425f3d"],
+    trunk: "#5b4a63",
+    leaf: ["#3f7d64", "#4a8f72"],
+    pine: ["#356b58", "#3f7d64"],
+    treeStyle: "forest", pineChance: 0.5,
+    flowers: ["#ffb0d8", "#ffd98f", "#c7a8ff", "#8fd8ff"],
+    weather: "firefly",
+  },
+};
+const LEVELS = [
+  { theme: THEMES.forest,   seed: 20260708 },
+  { theme: THEMES.candy,    seed: 771010 },
+  { theme: THEMES.winter,   seed: 42424242 },
+  { theme: THEMES.twilight, seed: 90210 },
+];
+
+/* ---------------------------- level state ---------------------------- */
 const bushes = [];      // thorn bushes: {x, w, h}
 const bees = [];        // {ax, ay, range, speed, phase, x, y}
 const icecreams = [];   // {x, y, taken, flavor}
-const bunnies = [];     // {x, dir, phase, size, tone}
+const bunnies = [];     // {x, dir, phase, size, tone, vx, startled}
 const treesFar = [];
 const treesNear = [];
 const clouds = [];
 const flowers = [];
+const weather = [];     // screen-space ambient particles (snow/petals/fireflies)
 let TOTAL_ICE = 0;
+let levelIndex = 0;
+let theme = LEVELS[0].theme;
 
-function buildLevel() {
+function initWeather() {
+  weather.length = 0;
+  const t = theme.weather;
+  if (t === "none") return;
+  const n = t === "firefly" ? 30 : t === "petal" ? 44 : 80;
+  const petalCols = ["#ff9ec7", "#ffc0e0", "#ffd6ee", "#ff8fc0"];
+  for (let i = 0; i < n; i++) {
+    weather.push({
+      x: Math.random() * VIEW_W, y: Math.random() * VIEW_H,
+      ph: Math.random() * 6.28, s: 0.5 + Math.random() * 0.9,
+      c: petalCols[i % petalCols.length],
+    });
+  }
+}
+
+function buildLevel(idx) {
+  levelIndex = idx;
+  const cfg = LEVELS[idx];
+  theme = cfg.theme;
+  rng = mulberry32(cfg.seed);
+  bushes.length = bees.length = icecreams.length = bunnies.length = 0;
+  treesFar.length = treesNear.length = clouds.length = flowers.length = 0;
+
   const FLAVORS = ["#ff9ec7", "#bde3ff", "#fff3ae", "#c9f2c7", "#e3c8ff"];
-  let x = 700;
-  let kind = 0;
+  const speedMul = 1 + idx * 0.16;     // bees buzz faster in later worlds
+  const gap = Math.max(0, idx * 22);   // obstacles pack a little tighter
+  const addBunny = (bx, size) => bunnies.push({
+    x: bx, dir: rng() < 0.5 ? -1 : 1, phase: rng() * 6.28,
+    size, tone: rng(), vx: 0, startled: 0,
+  });
+
+  let x = 700, kind = 0;
   while (x < CASTLE_X - 500) {
     kind = (kind + 1 + Math.floor(rng() * 2)) % 3;
     if (kind === 0) {                       // thorn bush + arc of ice creams over it
@@ -185,64 +285,83 @@ function buildLevel() {
       for (let i = -1; i <= 1; i++) {
         icecreams.push({ x: x + w / 2 + i * 62, y: GROUND_Y - 150 - (i === 0 ? 45 : 0), taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
       }
-      x += w + R(300, 430);
+      x += w + R(300, 430) - gap;
     } else if (kind === 1) {                // patrolling bee + low treats
       const range = R(70, 150);
-      bees.push({ ax: x + range, ay: GROUND_Y - R(55, 130), range, speed: R(1.4, 2.4), phase: rng() * 6.28, x: 0, y: 0 });
+      bees.push({ ax: x + range, ay: GROUND_Y - R(55, 130), range, speed: R(1.4, 2.4) * speedMul, phase: rng() * 6.28, x: 0, y: 0 });
       icecreams.push({ x: x - 60, y: GROUND_Y - 55, taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
       icecreams.push({ x: x + range * 2 + 70, y: GROUND_Y - 55, taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
-      x += range * 2 + R(320, 450);
-    } else {                                // peaceful stretch: bunny + treat trail
-      bunnies.push({ x: x + R(0, 80), dir: rng() < 0.5 ? -1 : 1, phase: rng() * 6.28, size: R(0.8, 1.15), tone: rng() });
+      x += range * 2 + R(320, 450) - gap;
+    } else {                                // gentle stretch: hop OVER the bunny for the treat trail
+      addBunny(x + R(20, 80), R(0.8, 1.15));
       const n = 2 + Math.floor(rng() * 3);
       for (let i = 0; i < n; i++) {
         icecreams.push({ x: x + 130 + i * 70, y: GROUND_Y - 55 - Math.sin(i / (n - 1 || 1) * Math.PI) * 60, taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
       }
-      x += 130 + n * 70 + R(220, 330);
+      x += 130 + n * 70 + R(220, 330) - gap;
     }
   }
-  // a few extra ambient bunnies, incl. welcoming party near the castle
-  for (let i = 0; i < 7; i++) {
-    bunnies.push({ x: R(300, CASTLE_X - 600), dir: rng() < 0.5 ? -1 : 1, phase: rng() * 6.28, size: R(0.75, 1.1), tone: rng() });
-  }
-  bunnies.push({ x: CASTLE_X - 160, dir: 1, phase: 1, size: 1.05, tone: 0.2 });
-  bunnies.push({ x: CASTLE_X - 90, dir: -1, phase: 3, size: 0.85, tone: 0.8 });
+  // extra ambient bunnies, incl. a welcoming party near the castle
+  for (let i = 0; i < 7; i++) addBunny(R(300, CASTLE_X - 600), R(0.75, 1.1));
+  addBunny(CASTLE_X - 160, 1.05);
+  addBunny(CASTLE_X - 90, 0.85);
 
   for (let t = 0; t < WORLD_W; t += R(90, 190)) treesFar.push({ x: t, h: R(90, 160), tone: rng() });
-  for (let t = 0; t < WORLD_W; t += R(200, 380)) treesNear.push({ x: t, h: R(150, 240), tone: rng(), pine: rng() < 0.45 });
+  for (let t = 0; t < WORLD_W; t += R(200, 380)) treesNear.push({ x: t, h: R(150, 240), tone: rng(), pine: rng() < theme.pineChance });
   for (let c = 0; c < 26; c++) clouds.push({ x: R(0, WORLD_W), y: R(35, 170), s: R(0.6, 1.5), v: R(6, 18) });
-  for (let f = 0; f < 220; f++) flowers.push({ x: R(0, WORLD_W), c: ["#ff8fb5", "#ffd166", "#c39bff", "#7fd8ff"][Math.floor(rng() * 4)], s: R(0.6, 1.2) });
+  for (let f = 0; f < 220; f++) flowers.push({ x: R(0, WORLD_W), c: theme.flowers[Math.floor(rng() * theme.flowers.length)], s: R(0.6, 1.2) });
 
   TOTAL_ICE = icecreams.length;
+  initWeather();
 }
-buildLevel();
+buildLevel(0);
 
 /* ---------------------------- player ---------------------------- */
 const player = {
   x: 160, y: GROUND_Y, vx: 0, vy: 0,
   facing: 1, onGround: true, jumps: 0,
-  hearts: 3, inv: 0, score: 0,
+  hearts: 3, inv: 0, score: 0, bunniesHurt: 0,
   runPhase: 0,
 };
 
-let state = "title";      // title | play | win | over
+let state = "title";      // title | play | levelclear | win | over
 let time = 0;
 let camX = 0;
 let shake = 0;
+let bannerT = 0;          // level-name banner timer
+let collectedAll = 0, totalAll = 0, hurtAll = 0;   // cumulative across the run
 const particles = [];
 
 function uiAdvance() {
   if (state === "title") startGame();
-  else if (state === "over" || state === "win") { resetGame(); state = "play"; }
+  else if (state === "levelclear") nextLevel();
+  else if (state === "win") startGame();       // full replay from world 1
+  else if (state === "over") retryLevel();
 }
-function startGame() { state = "play"; }
-function resetGame() {
+function resetPlayer() {
   player.x = 160; player.y = GROUND_Y; player.vx = 0; player.vy = 0;
   player.facing = 1; player.onGround = true; player.jumps = 0;
-  player.hearts = 3; player.inv = 0; player.score = 0;
-  icecreams.forEach(ic => ic.taken = false);
+  player.hearts = 3; player.inv = 0; player.score = 0; player.bunniesHurt = 0;
   particles.length = 0;
   camX = 0;
+  bannerT = 2.0;
+  jumpQueued = false;   // don't let the start/continue keypress trigger a jump
+}
+function startGame() {
+  collectedAll = 0; totalAll = 0; hurtAll = 0;
+  buildLevel(0);
+  resetPlayer();
+  state = "play";
+}
+function nextLevel() {
+  buildLevel(Math.min(levelIndex + 1, LEVELS.length - 1));
+  resetPlayer();
+  state = "play";
+}
+function retryLevel() {
+  buildLevel(levelIndex);
+  resetPlayer();
+  state = "play";
 }
 
 /* ---------------------------- particles ---------------------------- */
@@ -283,6 +402,30 @@ function update(dt) {
     b.x = b.ax + Math.sin(b.phase) * b.range;
     b.y = b.ay + Math.sin(b.phase * 2.3) * 16;
   });
+
+  // startled bunnies hop away
+  bunnies.forEach(b => {
+    if (b.startled > 0) {
+      b.startled -= dt;
+      b.x += b.vx * dt;
+      b.vx *= (1 - Math.min(1, dt * 1.5));
+    }
+  });
+
+  // ambient weather drifts across the screen
+  const wt = theme.weather;
+  if (wt !== "none") {
+    for (const w of weather) {
+      if (wt === "snow") { w.y += (18 + 34 * w.s) * dt; w.x += Math.sin(w.ph + time * 0.6) * 18 * dt; }
+      else if (wt === "petal") { w.y += (14 + 26 * w.s) * dt; w.x += Math.sin(w.ph + time * 1.2) * 40 * dt; w.ph += dt * 2; }
+      else if (wt === "firefly") { w.x += Math.cos(w.ph + time * 0.5) * 22 * dt; w.y += Math.sin(w.ph * 1.3 + time * 0.7) * 16 * dt; }
+      if (w.y > VIEW_H + 6) { w.y = -6; w.x = Math.random() * VIEW_W; }
+      if (w.y < -8) w.y = VIEW_H + 6;
+      if (w.x < -8) w.x = VIEW_W + 8;
+      if (w.x > VIEW_W + 8) w.x = -8;
+    }
+  }
+  if (bannerT > 0) bannerT -= dt;
 
   // particles
   for (let i = particles.length - 1; i >= 0; i--) {
@@ -366,9 +509,30 @@ function update(dt) {
     }
   }
 
+  // ----- be gentle! trampling a bunny on the ground costs an ice cream -----
+  if (player.onGround && player.y >= GROUND_Y - 2) {
+    for (const b of bunnies) {
+      if (b.startled > 0) continue;
+      if (Math.abs(player.x - b.x) < 30) {
+        b.startled = 2.4;
+        b.vx = (b.x < player.x ? -1 : 1) * 190;   // flee away from the unicorn
+        b.dir = b.vx < 0 ? -1 : 1;
+        player.bunniesHurt++;
+        player.score = Math.max(0, player.score - 1);
+        shake = Math.max(shake, 5);
+        sfx.bunny();
+        puff(b.x, GROUND_Y - 16, 9, ["#ffd6e6", "#ffffff", "#c7e8ff"], 130, 110, 0.6, 220);
+        break;
+      }
+    }
+  }
+
   // ----- reach the castle -----
   if (player.x >= CASTLE_X + 105) {
-    state = "win";
+    collectedAll += player.score;
+    totalAll += TOTAL_ICE;
+    hurtAll += player.bunniesHurt;
+    state = (levelIndex < LEVELS.length - 1) ? "levelclear" : "win";
     sfx.win();
     for (let i = 0; i < 90; i++) {
       particles.push({
@@ -552,8 +716,10 @@ function drawUnicorn(x, y, facing, t, hurtFlicker) {
 
 /* ---------------------------- bunny ---------------------------- */
 function drawBunny(b, t) {
-  const hop = Math.abs(Math.sin(t * 2.4 + b.phase));
-  const y = GROUND_Y - hop * 16 * b.size;
+  const scared = b.startled > 0;
+  const hopRate = scared ? 6.5 : 2.4;
+  const hop = Math.abs(Math.sin(t * hopRate + b.phase));
+  const y = GROUND_Y - hop * (scared ? 22 : 16) * b.size;
   const fur = b.tone < 0.5 ? "#ffffff" : "#efe3d7";
   ctx.save();
   ctx.translate(b.x, y);
@@ -564,20 +730,31 @@ function drawBunny(b, t) {
   ellipse(-14, -12, 5, 5, "#fff", OUT, 2);
   // head
   ellipse(10, -24, 10, 9, fur, OUT, 2.5);
-  // ears
+  // ears — pinned back when scared
+  const earBack = scared ? 0.5 : 0;
   for (const [ex, rot] of [[6, -0.35], [12, -0.1]]) {
     ctx.save();
     ctx.translate(ex, -31);
-    ctx.rotate(rot + Math.sin(t * 2.4 + b.phase) * 0.08);
+    ctx.rotate(rot + earBack + Math.sin(t * hopRate + b.phase) * 0.08);
     ellipse(0, -9, 3.6, 10, fur, OUT, 2.5);
     ellipse(0, -8, 1.7, 6.5, "#ffb6cf", null);
     ctx.restore();
   }
-  // face
-  ctx.fillStyle = "#1d2340";
-  ctx.beginPath(); ctx.arc(13, -25, 1.8, 0, 7); ctx.fill();
-  ellipse(16.5, -22, 2.2, 1.7, "#ff9ec7", null);
-  ellipse(8, -21, 2.6, 1.8, "#ffcfe0", null); // cheek
+  if (scared) {
+    // >_< sad eyes + a little tear + surprise mark
+    ctx.strokeStyle = "#1d2340"; ctx.lineWidth = 2; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(11, -27); ctx.lineTo(14.5, -25); ctx.moveTo(14.5, -27); ctx.lineTo(11, -25); ctx.stroke();
+    ellipse(15.5, -22, 2, 1.6, "#ffb6cf", null);
+    ctx.fillStyle = "#7fd8ff";
+    ctx.beginPath(); ctx.arc(13, -20, 1.6, 0, 7); ctx.fill();
+    ctx.fillStyle = "#ff5d73"; ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center";
+    ctx.scale(b.dir, 1); ctx.fillText("!", b.dir * 20, -34);
+  } else {
+    ctx.fillStyle = "#1d2340";
+    ctx.beginPath(); ctx.arc(13, -25, 1.8, 0, 7); ctx.fill();
+    ellipse(16.5, -22, 2.2, 1.7, "#ff9ec7", null);
+    ellipse(8, -21, 2.6, 1.8, "#ffcfe0", null); // cheek
+  }
   ctx.restore();
 }
 
@@ -748,20 +925,75 @@ function drawCastle(x) {
 /* ---------------------------- scenery ---------------------------- */
 function drawTreeFar(tr) {
   const x = tr.x, h = tr.h;
-  ctx.fillStyle = tr.tone < 0.5 ? "#79b791" : "#8fc6a0";
+  ctx.fillStyle = tr.tone < 0.5 ? theme.treeFar[0] : theme.treeFar[1];
+  if (theme.treeStyle === "candy") {
+    ellipse(x, GROUND_Y - h * 0.7, h * 0.34, h * 0.34, ctx.fillStyle, null);
+    ctx.fillStyle = tr.tone < 0.5 ? theme.treeFar[0] : theme.treeFar[1];
+    ctx.fillRect(x - 3, GROUND_Y - h * 0.36, 6, h * 0.36);
+    return;
+  }
   ctx.beginPath();
   ctx.moveTo(x - h * 0.36, GROUND_Y);
   ctx.lineTo(x + h * 0.36, GROUND_Y);
   ctx.lineTo(x, GROUND_Y - h);
   ctx.closePath(); ctx.fill();
 }
+
+function drawCandyTree(tr) {
+  const x = tr.x, h = tr.h;
+  // white-and-pink candy-cane trunk
+  ctx.fillStyle = theme.trunk; ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  const th = h * 0.44;
+  ctx.beginPath(); ctx.rect(x - 8, GROUND_Y - th, 16, th); ctx.fill(); ctx.stroke();
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x - 8, GROUND_Y - th, 16, th); ctx.clip();
+  ctx.strokeStyle = "#ff9ec7"; ctx.lineWidth = 5;
+  for (let i = -1; i < 6; i++) {
+    const yy = GROUND_Y - th + i * 14;
+    ctx.beginPath(); ctx.moveTo(x - 10, yy); ctx.lineTo(x + 10, yy - 14); ctx.stroke();
+  }
+  ctx.restore();
+  // big round lollipop canopy with a swirl
+  const cx = x, cy = GROUND_Y - h * 0.66, r = h * 0.32;
+  ellipse(cx, cy, r, r, tr.tone < 0.5 ? theme.leaf[0] : theme.leaf[1], OUT, 3);
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3; ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let a = 0; a <= 26; a++) {
+    const rr = (a / 26) * r * 0.82, an = a * 0.6;
+    const px = cx + Math.cos(an) * rr, py = cy + Math.sin(an) * rr;
+    a ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  }
+  ctx.stroke();
+}
+
+function drawSnowPine(tr) {
+  const x = tr.x, h = tr.h;
+  ctx.fillStyle = theme.trunk; ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.rect(x - 8, GROUND_Y - h * 0.34, 16, h * 0.34); ctx.fill(); ctx.stroke();
+  for (let i = 0; i < 3; i++) {
+    const w = h * (0.5 - i * 0.11), yy = GROUND_Y - h * 0.28 - i * h * 0.24;
+    ctx.fillStyle = tr.tone < 0.5 ? theme.pine[0] : theme.pine[1];
+    ctx.beginPath(); ctx.moveTo(x - w, yy); ctx.lineTo(x + w, yy); ctx.lineTo(x, yy - h * 0.36); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // snow cap resting on the branch tip
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(x, yy - h * 0.36);
+    ctx.lineTo(x - w * 0.55, yy - h * 0.13);
+    ctx.quadraticCurveTo(x, yy - h * 0.04, x + w * 0.55, yy - h * 0.13);
+    ctx.closePath(); ctx.fill();
+  }
+}
+
 function drawTreeNear(tr) {
+  if (theme.treeStyle === "candy") { drawCandyTree(tr); return; }
+  if (theme.treeStyle === "snow") { drawSnowPine(tr); return; }
   const x = tr.x, h = tr.h;
   // trunk
-  ctx.fillStyle = "#9c6b4a"; ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  ctx.fillStyle = theme.trunk; ctx.strokeStyle = OUT; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.rect(x - 9, GROUND_Y - h * 0.42, 18, h * 0.42); ctx.fill(); ctx.stroke();
   if (tr.pine) {
-    ctx.fillStyle = tr.tone < 0.5 ? "#4f9d69" : "#5fae74";
+    ctx.fillStyle = tr.tone < 0.5 ? theme.pine[0] : theme.pine[1];
     for (let i = 0; i < 3; i++) {
       const w = h * (0.5 - i * 0.11), yy = GROUND_Y - h * 0.3 - i * h * 0.22;
       ctx.beginPath();
@@ -769,7 +1001,7 @@ function drawTreeNear(tr) {
       ctx.closePath(); ctx.fill(); ctx.stroke();
     }
   } else {
-    const c = tr.tone < 0.5 ? "#5fae74" : "#74c286";
+    const c = tr.tone < 0.5 ? theme.leaf[0] : theme.leaf[1];
     ellipse(x, GROUND_Y - h * 0.62, h * 0.34, h * 0.3, c, OUT);
     ellipse(x - h * 0.22, GROUND_Y - h * 0.5, h * 0.22, h * 0.2, c, OUT);
     ellipse(x + h * 0.22, GROUND_Y - h * 0.52, h * 0.23, h * 0.2, c, OUT);
@@ -779,11 +1011,36 @@ function drawCloud(c) {
   ctx.save();
   ctx.translate(c.x, c.y);
   ctx.scale(c.s, c.s);
-  ctx.fillStyle = "rgba(255,255,255,.9)";
-  ellipse(0, 0, 34, 18, "rgba(255,255,255,.92)", null);
-  ellipse(-24, 6, 20, 12, "rgba(255,255,255,.92)", null);
-  ellipse(24, 6, 22, 13, "rgba(255,255,255,.92)", null);
+  ctx.fillStyle = theme.cloud;
+  ellipse(0, 0, 34, 18, theme.cloud, null);
+  ellipse(-24, 6, 20, 12, theme.cloud, null);
+  ellipse(24, 6, 22, 13, theme.cloud, null);
   ctx.restore();
+}
+function drawWeather() {
+  const wt = theme.weather;
+  if (wt === "none") return;
+  for (const w of weather) {
+    if (wt === "snow") {
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.arc(w.x, w.y, 2.2 * w.s + 0.6, 0, 7); ctx.fill();
+    } else if (wt === "petal") {
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = w.c;
+      ctx.save(); ctx.translate(w.x, w.y); ctx.rotate(w.ph);
+      ctx.beginPath(); ctx.ellipse(0, 0, 4.2 * w.s, 2.1 * w.s, 0, 0, 7); ctx.fill();
+      ctx.restore();
+    } else if (wt === "firefly") {
+      const pulse = 0.35 + 0.65 * (Math.sin(time * 3 + w.ph) * 0.5 + 0.5);
+      ctx.fillStyle = "#fff3a8";
+      ctx.globalAlpha = pulse * 0.28;
+      ctx.beginPath(); ctx.arc(w.x, w.y, 6.5 * w.s, 0, 7); ctx.fill();
+      ctx.globalAlpha = pulse * 0.95;
+      ctx.beginPath(); ctx.arc(w.x, w.y, 2.4 * w.s, 0, 7); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
 }
 function drawFlower(f) {
   ctx.save();
@@ -815,17 +1072,28 @@ function render() {
 
   // sky
   const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
-  sky.addColorStop(0, "#aee3ff");
-  sky.addColorStop(0.6, "#d8f1ff");
-  sky.addColorStop(1, "#fdf0ff");
+  sky.addColorStop(0, theme.sky[0]);
+  sky.addColorStop(0.6, theme.sky[1]);
+  sky.addColorStop(1, theme.sky[2]);
   ctx.fillStyle = sky;
   ctx.fillRect(-10, -10, VIEW_W + 20, VIEW_H + 20);
 
-  // sun
+  // sun / moon
   ctx.save();
   ctx.translate(820 - camX * 0.05, 80);
-  ellipse(0, 0, 38, 38, "#ffe9a3", null);
-  ellipse(0, 0, 28, 28, "#ffdf7e", null);
+  ctx.globalAlpha = 0.5;
+  ellipse(0, 0, 46, 46, theme.orbCol[0], null);
+  ctx.globalAlpha = 1;
+  ellipse(0, 0, 38, 38, theme.orbCol[0], null);
+  ellipse(0, 0, 28, 28, theme.orbCol[1], null);
+  if (theme.orb === "moon") {
+    // soft craters
+    ctx.globalAlpha = 0.5;
+    ellipse(-8, -6, 5, 5, theme.orbCol[0], null);
+    ellipse(7, 4, 7, 7, theme.orbCol[0], null);
+    ellipse(2, -11, 3.5, 3.5, theme.orbCol[0], null);
+    ctx.globalAlpha = 1;
+  }
   ctx.restore();
 
   // clouds (slow parallax)
@@ -848,9 +1116,9 @@ function render() {
   const vis = (o, pad = 150) => o.x > x0 - pad && o.x < x1 + pad;
 
   // ground
-  ctx.fillStyle = "#8fd274";
+  ctx.fillStyle = theme.ground[0];
   ctx.fillRect(camX - 10, GROUND_Y, VIEW_W + 20, VIEW_H - GROUND_Y + 10);
-  ctx.fillStyle = "#6dbb58";
+  ctx.fillStyle = theme.ground[1];
   ctx.fillRect(camX - 10, GROUND_Y, VIEW_W + 20, 12);
   ctx.strokeStyle = OUT; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(camX - 10, GROUND_Y); ctx.lineTo(camX + VIEW_W + 10, GROUND_Y); ctx.stroke();
@@ -876,10 +1144,28 @@ function render() {
   ctx.restore(); // world layer
   ctx.restore(); // shake
 
+  drawWeather();   // screen-space ambient (snow / petals / fireflies)
   drawHUD();
+  if (bannerT > 0 && state === "play") drawBanner();
   if (state === "title") drawTitle();
-  else if (state === "over") drawOverlay("Oh no! 💔", "The forest dangers got our unicorn...", "Press SPACE or tap to try again");
+  else if (state === "over") drawOverlay("Oh no! 💔", "The dangers got our unicorn...", "Press SPACE or tap to retry this world");
+  else if (state === "levelclear") drawLevelClear();
   else if (state === "win") drawWin();
+}
+
+function drawBanner() {
+  const a = Math.min(1, bannerT) * Math.min(1, (2.0 - bannerT) * 3);
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(43,26,64,.55)";
+  roundRect(VIEW_W / 2 - 230, 74, 460, 62, 18); ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 20px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`World ${levelIndex + 1} / ${LEVELS.length}`, VIEW_W / 2, 96);
+  ctx.font = "bold 28px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(theme.name, VIEW_W / 2, 122);
+  ctx.restore();
 }
 
 function drawHUD() {
@@ -903,6 +1189,17 @@ function drawHUD() {
   ctx.textAlign = "left"; ctx.textBaseline = "middle";
   ctx.fillText(`${player.score} / ${TOTAL_ICE}`, 162, 32);
   ctx.restore();
+
+  // world label + gentle-to-bunnies note
+  ctx.fillStyle = "rgba(74,59,87,.85)";
+  ctx.font = "bold 15px 'Comic Sans MS', cursive, sans-serif";
+  ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  ctx.fillText(`World ${levelIndex + 1}/${LEVELS.length} · ${theme.name}`, 258, 24);
+  if (player.bunniesHurt > 0) {
+    ctx.fillStyle = "#c8467e";
+    ctx.font = "14px 'Comic Sans MS', cursive, sans-serif";
+    ctx.fillText(`🐰💔 ${player.bunniesHurt}`, 258, 42);
+  }
 
   // progress bar to the castle
   const bx = VIEW_W - 300, bw = 250, by = 26;
@@ -941,12 +1238,13 @@ function drawTitle() {
   ctx.fillText("🦄 Unicorn Ice Cream Dash 🍦", VIEW_W / 2, y + 58);
   ctx.fillStyle = OUT;
   ctx.font = "22px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText("Collect every ice cream and gallop through", VIEW_W / 2, y + 118);
-  ctx.fillText("the bunny forest to reach the candy castle!", VIEW_W / 2, y + 148);
-  ctx.fillText("⚠️ Watch out for thorn bushes and grumpy bees!", VIEW_W / 2, y + 190);
+  ctx.fillText("Collect ice creams and race through 4 magical worlds", VIEW_W / 2, y + 114);
+  ctx.fillText("to reach the candy castle at the end of each one!", VIEW_W / 2, y + 142);
+  ctx.fillText("⚠️ Dodge thorn bushes & bees — and JUMP over bunnies", VIEW_W / 2, y + 184);
+  ctx.fillText("(trampling a friendly bunny costs an ice cream!)", VIEW_W / 2, y + 210);
   ctx.font = "20px 'Comic Sans MS', cursive, sans-serif";
   ctx.fillStyle = "#7a5f96";
-  ctx.fillText("← → / A D  move   •   SPACE / ↑  jump (twice for double jump!)", VIEW_W / 2, y + 238);
+  ctx.fillText("← → / A D  move   •   SPACE / ↑  jump (twice = double jump!)", VIEW_W / 2, y + 250);
   const blink = (Math.sin(time * 4) + 1) / 2;
   ctx.globalAlpha = 0.5 + blink * 0.5;
   ctx.fillStyle = "#c8467e";
@@ -972,34 +1270,82 @@ function drawOverlay(title, sub, action) {
   ctx.globalAlpha = 1;
 }
 
-function drawWin() {
-  const y = overlayPanel(300);
+function starsFor(collected, total, hurt) {
+  const ratio = total ? collected / total : 0;
+  let s = ratio >= 0.999 ? 3 : ratio >= 0.6 ? 2 : 1;
+  if (hurt > 0) s = Math.max(1, s - 1);   // be gentle with the bunnies!
+  return s;
+}
+
+function drawLevelClear() {
+  const y = overlayPanel(320);
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.fillStyle = "#c8467e";
-  ctx.font = "bold 42px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText("🏰 You made it home! 🎉", VIEW_W / 2, y + 60);
+  ctx.font = "bold 40px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`🏰 World ${levelIndex + 1} complete! 🎉`, VIEW_W / 2, y + 56);
   ctx.fillStyle = OUT;
-  ctx.font = "26px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText(`Ice creams collected: ${player.score} / ${TOTAL_ICE}`, VIEW_W / 2, y + 122);
-  // star rating
-  const ratio = player.score / TOTAL_ICE;
-  const stars = ratio >= 0.999 ? 3 : ratio >= 0.6 ? 2 : 1;
+  ctx.font = "24px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`Ice creams: ${player.score} / ${TOTAL_ICE}`, VIEW_W / 2, y + 108);
+  const stars = starsFor(player.score, TOTAL_ICE, player.bunniesHurt);
+  ctx.font = "36px sans-serif";
+  let st = ""; for (let i = 0; i < 3; i++) st += i < stars ? "⭐" : "☆";
+  ctx.fillText(st, VIEW_W / 2, y + 152);
+  ctx.font = "19px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillStyle = player.bunniesHurt > 0 ? "#c8467e" : "#4a9d6b";
+  ctx.fillText(player.bunniesHurt > 0
+    ? `You startled ${player.bunniesHurt} bunny${player.bunniesHurt > 1 ? "s" : ""} — try to hop over them!`
+    : "You were kind to every bunny! 🐰💕", VIEW_W / 2, y + 194);
+  const next = LEVELS[levelIndex + 1].theme.name;
+  ctx.fillStyle = "#7a5f96";
+  ctx.font = "bold 21px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`Next world: ${next}`, VIEW_W / 2, y + 234);
+  const blink = (Math.sin(time * 4) + 1) / 2;
+  ctx.globalAlpha = 0.5 + blink * 0.5;
+  ctx.fillStyle = "#c8467e";
+  ctx.font = "bold 22px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("Press SPACE or tap to continue →", VIEW_W / 2, y + 278);
+  ctx.globalAlpha = 1;
+}
+
+function drawWin() {
+  const y = overlayPanel(320);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "#c8467e";
+  ctx.font = "bold 40px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("👑 All worlds complete! 🎉", VIEW_W / 2, y + 54);
+  ctx.fillStyle = OUT;
+  ctx.font = "24px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`Total ice creams: ${collectedAll} / ${totalAll}`, VIEW_W / 2, y + 106);
+  // overall star rating across the whole adventure
+  const stars = starsFor(collectedAll, totalAll, hurtAll);
   ctx.font = "40px sans-serif";
   let starTxt = "";
   for (let i = 0; i < 3; i++) starTxt += i < stars ? "⭐" : "☆";
-  ctx.fillText(starTxt, VIEW_W / 2, y + 178);
+  ctx.fillText(starTxt, VIEW_W / 2, y + 154);
+  ctx.font = "19px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillStyle = hurtAll > 0 ? "#c8467e" : "#4a9d6b";
+  ctx.fillText(hurtAll > 0
+    ? `Bunnies startled: ${hurtAll} — hop over them for a perfect run!`
+    : "A perfect gentle journey — no bunny was trampled! 🐰💕", VIEW_W / 2, y + 198);
   const blink = (Math.sin(time * 4) + 1) / 2;
   ctx.globalAlpha = 0.5 + blink * 0.5;
   ctx.fillStyle = "#7a5f96";
   ctx.font = "bold 22px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText("Press SPACE or tap to play again", VIEW_W / 2, y + 240);
+  ctx.fillText("Press SPACE or tap to play again", VIEW_W / 2, y + 248);
   ctx.globalAlpha = 1;
 }
 
 requestAnimationFrame(frame);
 
 // tiny hook for automated smoke tests
-window.__test = { player, bushes, warp: (x) => { player.x = x; }, get state() { return state; }, start: startGame };
+window.__test = {
+  player, bushes, bunnies,
+  warp: (x) => { player.x = x; },
+  get state() { return state; },
+  get level() { return levelIndex; },
+  get theme() { return theme.name; },
+  start: startGame,
+};
 </script>
 </body>
 </html>
