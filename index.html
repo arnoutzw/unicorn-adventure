@@ -236,6 +236,7 @@ const bushes = [];      // thorn bushes: {x, w, h}
 const bees = [];        // {ax, ay, range, speed, phase, x, y}
 const icecreams = [];   // {x, y, taken, flavor}
 const bunnies = [];     // {x, dir, phase, size, tone, vx, startled}
+const platforms = [];   // floating sky platforms (double-jump only): {x, y, w}
 const treesFar = [];
 const treesNear = [];
 const clouds = [];
@@ -266,6 +267,7 @@ function buildLevel(idx) {
   theme = cfg.theme;
   rng = mulberry32(cfg.seed);
   bushes.length = bees.length = icecreams.length = bunnies.length = 0;
+  platforms.length = 0;
   treesFar.length = treesNear.length = clouds.length = flowers.length = 0;
 
   const FLAVORS = ["#ff9ec7", "#bde3ff", "#fff3ae", "#c9f2c7", "#e3c8ff"];
@@ -301,6 +303,20 @@ function buildLevel(idx) {
       x += 130 + n * 70 + R(220, 330) - gap;
     }
   }
+  // floating sky platforms — high enough that only a double jump reaches
+  // them — each cradling a bonus treat as the reward for getting up there.
+  let pxp = 1150;
+  while (pxp < CASTLE_X - 700) {
+    const pw = R(96, 150);
+    const py = GROUND_Y - R(196, 226);   // above single-jump apex, within double-jump reach
+    platforms.push({ x: pxp, y: py, w: pw });
+    const cnt = rng() < 0.5 ? 1 : 2;
+    for (let i = 0; i < cnt; i++) {
+      icecreams.push({ x: pxp + (cnt === 1 ? 0 : (i ? 38 : -38)), y: py - 42, taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
+    }
+    pxp += R(720, 1020);
+  }
+
   // extra ambient bunnies, incl. a welcoming party near the castle
   for (let i = 0; i < 7; i++) addBunny(R(300, CASTLE_X - 600), R(0.75, 1.1));
   addBunny(CASTLE_X - 160, 1.05);
@@ -460,12 +476,33 @@ function update(dt) {
   jumpQueued = false;
 
   player.vy += GRAVITY * dt;
+  const prevFootY = player.y;
   player.x += player.vx * dt;
   player.y += player.vy * dt;
   player.x = Math.max(40, Math.min(WORLD_W - 40, player.x));
-  if (player.y >= GROUND_Y) {
-    if (!player.onGround && player.vy > 500) puff(player.x, GROUND_Y, 5, ["#e9f7d9"], 70, 30, 0.4, 250);
-    player.y = GROUND_Y; player.vy = 0; player.onGround = true; player.jumps = 0;
+
+  let landed = false;
+  // one-way sky platforms: land only when descending onto the top surface,
+  // pass straight up through them from below
+  if (player.vy >= 0) {
+    for (const pf of platforms) {
+      if (player.x > pf.x - pf.w / 2 - 6 && player.x < pf.x + pf.w / 2 + 6 &&
+          prevFootY <= pf.y + 2 && player.y >= pf.y) {
+        if (!player.onGround && player.vy > 500) puff(player.x, pf.y, 5, ["#ffffff"], 70, 30, 0.4, 250);
+        player.y = pf.y; player.vy = 0; landed = true;
+        break;
+      }
+    }
+  }
+  if (!landed && player.y >= GROUND_Y) {
+    if (!player.onGround && player.vy > 500) puff(player.x, GROUND_Y, 5, [theme.ground[1]], 70, 30, 0.4, 250);
+    player.y = GROUND_Y; player.vy = 0; landed = true;
+  }
+  if (landed) {
+    player.onGround = true; player.jumps = 0;
+  } else {
+    player.onGround = false;
+    if (player.jumps === 0) player.jumps = 1;   // walked off a ledge: still allow one air jump
   }
   if (player.vx && player.onGround) {
     player.runPhase += dt * 14;
@@ -1017,6 +1054,31 @@ function drawCloud(c) {
   ellipse(24, 6, 22, 13, theme.cloud, null);
   ctx.restore();
 }
+function drawPlatform(pf) {
+  const x = pf.x, y = pf.y, w = pf.w;
+  ctx.save();
+  // fluffy cloud tucked under the island so it reads as floating
+  ctx.fillStyle = theme.cloud;
+  ellipse(x - w * 0.32, y + 24, 17, 11, theme.cloud, null);
+  ellipse(x + w * 0.32, y + 24, 17, 11, theme.cloud, null);
+  ellipse(x, y + 28, 23, 13, theme.cloud, null);
+  // the standable slab, in this world's ground colours
+  ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  roundRect(x - w / 2, y, w, 24, 11);
+  ctx.fillStyle = theme.ground[0]; ctx.fill(); ctx.stroke();
+  // bright top edge you land on
+  ctx.save();
+  roundRect(x - w / 2, y, w, 24, 11); ctx.clip();
+  ctx.fillStyle = theme.ground[1];
+  ctx.fillRect(x - w / 2, y, w, 8);
+  ctx.restore();
+  // a couple of tiny flowers/sparkles on the surface
+  ctx.fillStyle = theme.flowers[0];
+  ellipse(x - w * 0.28, y - 3, 2.4, 2.4, theme.flowers[0], null);
+  ctx.fillStyle = theme.flowers[2 % theme.flowers.length];
+  ellipse(x + w * 0.26, y - 3, 2.4, 2.4, ctx.fillStyle, null);
+  ctx.restore();
+}
 function drawWeather() {
   const wt = theme.weather;
   if (wt === "none") return;
@@ -1125,6 +1187,7 @@ function render() {
 
   treesNear.forEach(t => { if (vis(t, 250)) drawTreeNear(t); });
   flowers.forEach(f => { if (vis(f)) drawFlower(f); });
+  platforms.forEach(pf => { if (vis(pf, 200)) drawPlatform(pf); });
   drawCastle(CASTLE_X);
   bunnies.forEach(b => { if (vis(b)) drawBunny(b, time); });
   bushes.forEach(b => { if (vis(b)) drawBush(b); });
@@ -1231,25 +1294,26 @@ function overlayPanel(h) {
 }
 
 function drawTitle() {
-  const y = overlayPanel(330);
+  const y = overlayPanel(374);
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.fillStyle = "#c8467e";
-  ctx.font = "bold 44px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText("🦄 Unicorn Ice Cream Dash 🍦", VIEW_W / 2, y + 58);
+  ctx.font = "bold 42px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("🦄 Unicorn Ice Cream Dash 🍦", VIEW_W / 2, y + 54);
   ctx.fillStyle = OUT;
-  ctx.font = "22px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText("Collect ice creams and race through 4 magical worlds", VIEW_W / 2, y + 114);
-  ctx.fillText("to reach the candy castle at the end of each one!", VIEW_W / 2, y + 142);
-  ctx.fillText("⚠️ Dodge thorn bushes & bees — and JUMP over bunnies", VIEW_W / 2, y + 184);
-  ctx.fillText("(trampling a friendly bunny costs an ice cream!)", VIEW_W / 2, y + 210);
-  ctx.font = "20px 'Comic Sans MS', cursive, sans-serif";
+  ctx.font = "21px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("Collect ice creams and race through 4 magical worlds", VIEW_W / 2, y + 106);
+  ctx.fillText("to reach the candy castle at the end of each one!", VIEW_W / 2, y + 132);
+  ctx.fillText("⚠️ Dodge thorn bushes & bees — and JUMP over bunnies", VIEW_W / 2, y + 172);
+  ctx.fillText("(trampling a friendly bunny costs an ice cream!)", VIEW_W / 2, y + 196);
   ctx.fillStyle = "#7a5f96";
-  ctx.fillText("← → / A D  move   •   SPACE / ↑  jump (twice = double jump!)", VIEW_W / 2, y + 250);
+  ctx.font = "20px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("← → / A D  move   •   SPACE / ↑  jump", VIEW_W / 2, y + 236);
+  ctx.fillText("Double-jump to reach the floating sky platforms! ☁️🍦", VIEW_W / 2, y + 262);
   const blink = (Math.sin(time * 4) + 1) / 2;
   ctx.globalAlpha = 0.5 + blink * 0.5;
   ctx.fillStyle = "#c8467e";
   ctx.font = "bold 24px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText("Press SPACE or tap to start!", VIEW_W / 2, y + 288);
+  ctx.fillText("Press SPACE or tap to start!", VIEW_W / 2, y + 314);
   ctx.globalAlpha = 1;
 }
 
@@ -1339,7 +1403,7 @@ requestAnimationFrame(frame);
 
 // tiny hook for automated smoke tests
 window.__test = {
-  player, bushes, bunnies,
+  player, bushes, bunnies, platforms,
   warp: (x) => { player.x = x; },
   get state() { return state; },
   get level() { return levelIndex; },

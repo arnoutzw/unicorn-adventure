@@ -32,7 +32,7 @@ npx serve .        # or: python3 -m http.server
 | ------ | ---- |
 | Move   | ← → or A / D |
 | Jump   | Space, ↑ or W |
-| Double jump | press jump again in mid-air (rainbow sparkles!) |
+| Double jump | press jump again in mid-air (rainbow sparkles!) — needed to reach the floating **sky platforms** and their bonus treats |
 | Start / retry | Space, Enter or tap |
 
 On phones and tablets, on-screen touch buttons appear automatically.
@@ -41,6 +41,9 @@ On phones and tablets, on-screen touch buttons appear automatically.
 
 - 🍦 Collect as many ice creams as you can in each world — 3 stars for a full,
   gentle run!
+- ☁️ Some treats sit on **floating sky platforms** that only a well-timed
+  **double jump** can reach. You land on top of them but can leap up through
+  them from below.
 - 🏰 Reach the pink castle at the end of every world to advance to the next.
 - 💔 You have 3 hearts (refilled each world). Thorn bushes and bees each cost
   one — after a hit you're briefly invincible.
