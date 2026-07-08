@@ -1,0 +1,1005 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Unicorn Ice Cream Dash 🦄🍦</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: linear-gradient(#2c1e4a, #4a2c6b);
+    font-family: "Comic Sans MS", "Chalkboard SE", "Comic Neue", cursive, sans-serif;
+    overflow: hidden;
+    touch-action: none;
+  }
+  #wrap {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #game {
+    max-width: 100vw;
+    max-height: 100vh;
+    aspect-ratio: 16 / 9;
+    border-radius: 12px;
+    box-shadow: 0 10px 60px rgba(255, 180, 240, .35);
+    cursor: pointer;
+  }
+  #touch {
+    position: fixed;
+    inset: 0;
+    display: none;
+    pointer-events: none;
+  }
+  .tbtn {
+    position: absolute;
+    bottom: 4vh;
+    width: 15vmin; height: 15vmin;
+    min-width: 64px; min-height: 64px;
+    border-radius: 50%;
+    background: rgba(255,255,255,.25);
+    border: 3px solid rgba(255,255,255,.55);
+    color: #fff;
+    font-size: 6vmin;
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: auto;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #btnL { left: 4vw; }
+  #btnR { left: calc(4vw + 18vmin); }
+  #btnJ { right: 4vw; background: rgba(255,150,220,.35); }
+  @media (pointer: coarse) { #touch { display: block; } }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<div id="touch">
+  <div class="tbtn" id="btnL">◀</div>
+  <div class="tbtn" id="btnR">▶</div>
+  <div class="tbtn" id="btnJ">⬆</div>
+</div>
+<script>
+"use strict";
+
+/* ============================================================
+   Unicorn Ice Cream Dash
+   Collect ice creams, dodge thorn bushes and grumpy bees,
+   and gallop through the bunny forest to the candy castle!
+   ============================================================ */
+
+const VIEW_W = 960, VIEW_H = 540;
+const WORLD_W = 7600;
+const GROUND_Y = 452;
+const GRAVITY = 2300;
+const RUN_SPEED = 350;
+const JUMP_V = -850;
+const DOUBLE_JUMP_V = -760;
+const CASTLE_X = WORLD_W - 420;
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+canvas.width = VIEW_W * DPR;
+canvas.height = VIEW_H * DPR;
+ctx.scale(DPR, DPR);
+
+/* ---------- seeded RNG so the level is the same every run ---------- */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rng = mulberry32(20260708);
+const R = (lo, hi) => lo + rng() * (hi - lo);
+
+/* ---------------------------- audio ---------------------------- */
+let actx = null;
+function ensureAudio() {
+  if (!actx) {
+    try { actx = new (window.AudioContext || window.webkitAudioContext)(); }
+    catch (e) { actx = null; }
+  }
+  if (actx && actx.state === "suspended") actx.resume();
+}
+function tone(freq, dur, type = "sine", vol = 0.12, when = 0, slide = 0) {
+  if (!actx) return;
+  const t0 = actx.currentTime + when;
+  const o = actx.createOscillator();
+  const g = actx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t0);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t0 + dur);
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(actx.destination);
+  o.start(t0); o.stop(t0 + dur + 0.02);
+}
+const sfx = {
+  jump()   { tone(420, 0.18, "square", 0.06, 0, 380); },
+  djump()  { tone(560, 0.16, "square", 0.06, 0, 420); },
+  pickup() { tone(880, 0.09, "sine", 0.12); tone(1320, 0.14, "sine", 0.12, 0.07); },
+  hurt()   { tone(180, 0.28, "sawtooth", 0.10, 0, -110); },
+  win()    { [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.28, "triangle", 0.12, i * 0.13)); },
+  lose()   { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.3, "triangle", 0.1, i * 0.18)); },
+  hop()    { tone(300, 0.05, "sine", 0.02); },
+};
+
+/* ---------------------------- input ---------------------------- */
+const keys = {};
+let jumpQueued = false;
+addEventListener("keydown", (e) => {
+  if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"," ","Space"].includes(e.key) || e.code === "Space") e.preventDefault();
+  ensureAudio();
+  if (!keys[e.code]) {
+    if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") jumpQueued = true;
+    if (e.code === "Enter" || e.code === "Space") uiAdvance();
+  }
+  keys[e.code] = true;
+});
+addEventListener("keyup", (e) => { keys[e.code] = false; });
+canvas.addEventListener("pointerdown", () => { ensureAudio(); uiAdvance(); });
+
+function bindTouch(id, code) {
+  const el = document.getElementById(id);
+  const down = (e) => {
+    e.preventDefault(); ensureAudio();
+    if (code === "jump") { jumpQueued = true; uiAdvance(); }
+    else keys[code] = true;
+  };
+  const up = (e) => { e.preventDefault(); if (code !== "jump") keys[code] = false; };
+  el.addEventListener("pointerdown", down);
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
+  el.addEventListener("pointerleave", up);
+}
+bindTouch("btnL", "ArrowLeft");
+bindTouch("btnR", "ArrowRight");
+bindTouch("btnJ", "jump");
+
+/* ---------------------------- level ---------------------------- */
+const bushes = [];      // thorn bushes: {x, w, h}
+const bees = [];        // {ax, ay, range, speed, phase, x, y}
+const icecreams = [];   // {x, y, taken, flavor}
+const bunnies = [];     // {x, dir, phase, size, tone}
+const treesFar = [];
+const treesNear = [];
+const clouds = [];
+const flowers = [];
+let TOTAL_ICE = 0;
+
+function buildLevel() {
+  const FLAVORS = ["#ff9ec7", "#bde3ff", "#fff3ae", "#c9f2c7", "#e3c8ff"];
+  let x = 700;
+  let kind = 0;
+  while (x < CASTLE_X - 500) {
+    kind = (kind + 1 + Math.floor(rng() * 2)) % 3;
+    if (kind === 0) {                       // thorn bush + arc of ice creams over it
+      const w = R(60, 92);
+      bushes.push({ x, w, h: R(52, 74) });
+      for (let i = -1; i <= 1; i++) {
+        icecreams.push({ x: x + w / 2 + i * 62, y: GROUND_Y - 150 - (i === 0 ? 45 : 0), taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
+      }
+      x += w + R(300, 430);
+    } else if (kind === 1) {                // patrolling bee + low treats
+      const range = R(70, 150);
+      bees.push({ ax: x + range, ay: GROUND_Y - R(55, 130), range, speed: R(1.4, 2.4), phase: rng() * 6.28, x: 0, y: 0 });
+      icecreams.push({ x: x - 60, y: GROUND_Y - 55, taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
+      icecreams.push({ x: x + range * 2 + 70, y: GROUND_Y - 55, taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
+      x += range * 2 + R(320, 450);
+    } else {                                // peaceful stretch: bunny + treat trail
+      bunnies.push({ x: x + R(0, 80), dir: rng() < 0.5 ? -1 : 1, phase: rng() * 6.28, size: R(0.8, 1.15), tone: rng() });
+      const n = 2 + Math.floor(rng() * 3);
+      for (let i = 0; i < n; i++) {
+        icecreams.push({ x: x + 130 + i * 70, y: GROUND_Y - 55 - Math.sin(i / (n - 1 || 1) * Math.PI) * 60, taken: false, flavor: FLAVORS[Math.floor(rng() * FLAVORS.length)] });
+      }
+      x += 130 + n * 70 + R(220, 330);
+    }
+  }
+  // a few extra ambient bunnies, incl. welcoming party near the castle
+  for (let i = 0; i < 7; i++) {
+    bunnies.push({ x: R(300, CASTLE_X - 600), dir: rng() < 0.5 ? -1 : 1, phase: rng() * 6.28, size: R(0.75, 1.1), tone: rng() });
+  }
+  bunnies.push({ x: CASTLE_X - 160, dir: 1, phase: 1, size: 1.05, tone: 0.2 });
+  bunnies.push({ x: CASTLE_X - 90, dir: -1, phase: 3, size: 0.85, tone: 0.8 });
+
+  for (let t = 0; t < WORLD_W; t += R(90, 190)) treesFar.push({ x: t, h: R(90, 160), tone: rng() });
+  for (let t = 0; t < WORLD_W; t += R(200, 380)) treesNear.push({ x: t, h: R(150, 240), tone: rng(), pine: rng() < 0.45 });
+  for (let c = 0; c < 26; c++) clouds.push({ x: R(0, WORLD_W), y: R(35, 170), s: R(0.6, 1.5), v: R(6, 18) });
+  for (let f = 0; f < 220; f++) flowers.push({ x: R(0, WORLD_W), c: ["#ff8fb5", "#ffd166", "#c39bff", "#7fd8ff"][Math.floor(rng() * 4)], s: R(0.6, 1.2) });
+
+  TOTAL_ICE = icecreams.length;
+}
+buildLevel();
+
+/* ---------------------------- player ---------------------------- */
+const player = {
+  x: 160, y: GROUND_Y, vx: 0, vy: 0,
+  facing: 1, onGround: true, jumps: 0,
+  hearts: 3, inv: 0, score: 0,
+  runPhase: 0,
+};
+
+let state = "title";      // title | play | win | over
+let time = 0;
+let camX = 0;
+let shake = 0;
+const particles = [];
+
+function uiAdvance() {
+  if (state === "title") startGame();
+  else if (state === "over" || state === "win") { resetGame(); state = "play"; }
+}
+function startGame() { state = "play"; }
+function resetGame() {
+  player.x = 160; player.y = GROUND_Y; player.vx = 0; player.vy = 0;
+  player.facing = 1; player.onGround = true; player.jumps = 0;
+  player.hearts = 3; player.inv = 0; player.score = 0;
+  icecreams.forEach(ic => ic.taken = false);
+  particles.length = 0;
+  camX = 0;
+}
+
+/* ---------------------------- particles ---------------------------- */
+function puff(x, y, n, colors, spread = 140, up = 120, life = 0.7, grav = 300) {
+  for (let i = 0; i < n; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * spread,
+      vy: -Math.random() * up - 20,
+      life: life * (0.5 + Math.random() * 0.7),
+      max: life,
+      r: 2 + Math.random() * 4,
+      c: colors[Math.floor(Math.random() * colors.length)],
+      grav,
+    });
+  }
+}
+const RAINBOW = ["#ff6b8a", "#ffa94d", "#ffe066", "#8ce99a", "#74c0fc", "#b197fc"];
+
+/* ---------------------------- update ---------------------------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.033);
+  last = now;
+  time += dt;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+function update(dt) {
+  // clouds always drift
+  clouds.forEach(c => { c.x += c.v * dt; if (c.x > WORLD_W + 200) c.x = -200; });
+
+  // bees always buzz
+  bees.forEach(b => {
+    b.phase += b.speed * dt;
+    b.x = b.ax + Math.sin(b.phase) * b.range;
+    b.y = b.ay + Math.sin(b.phase * 2.3) * 16;
+  });
+
+  // particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    p.vy += p.grav * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+  }
+  if (shake > 0) shake = Math.max(0, shake - dt * 30);
+
+  if (state !== "play") { jumpQueued = false; return; }
+
+  // ----- movement -----
+  const left = keys["ArrowLeft"] || keys["KeyA"];
+  const right = keys["ArrowRight"] || keys["KeyD"];
+  player.vx = (right ? RUN_SPEED : 0) - (left ? RUN_SPEED : 0);
+  if (player.vx) player.facing = Math.sign(player.vx);
+
+  if (jumpQueued) {
+    if (player.onGround) {
+      player.vy = JUMP_V; player.onGround = false; player.jumps = 1;
+      sfx.jump();
+      puff(player.x, GROUND_Y, 8, ["#fff", "#ffe9f7"], 90, 40, 0.5, 200);
+    } else if (player.jumps === 1) {
+      player.vy = DOUBLE_JUMP_V; player.jumps = 2;
+      sfx.djump();
+      puff(player.x, player.y, 14, RAINBOW, 150, 60, 0.7, 150);
+    }
+  }
+  jumpQueued = false;
+
+  player.vy += GRAVITY * dt;
+  player.x += player.vx * dt;
+  player.y += player.vy * dt;
+  player.x = Math.max(40, Math.min(WORLD_W - 40, player.x));
+  if (player.y >= GROUND_Y) {
+    if (!player.onGround && player.vy > 500) puff(player.x, GROUND_Y, 5, ["#e9f7d9"], 70, 30, 0.4, 250);
+    player.y = GROUND_Y; player.vy = 0; player.onGround = true; player.jumps = 0;
+  }
+  if (player.vx && player.onGround) {
+    player.runPhase += dt * 14;
+    if (Math.random() < dt * 8) puff(player.x - player.facing * 26, GROUND_Y - 2, 1, ["#f2ffe0"], 40, 30, 0.35, 120);
+  }
+  if (player.inv > 0) player.inv -= dt;
+
+  // ----- ice cream pickups -----
+  icecreams.forEach(ic => {
+    if (ic.taken) return;
+    const bobY = ic.y + Math.sin(time * 3 + ic.x) * 5;
+    if (Math.abs(player.x - ic.x) < 42 && Math.abs((player.y - 38) - bobY) < 56) {
+      ic.taken = true;
+      player.score++;
+      sfx.pickup();
+      puff(ic.x, bobY, 12, [ic.flavor, "#ffffff", "#ffe066"], 130, 130, 0.6, 220);
+    }
+  });
+
+  // ----- danger collisions -----
+  if (player.inv <= 0) {
+    const px = player.x, py = player.y - 34; // body center
+    let hit = false, hx = 0;
+    for (const b of bushes) {
+      if (px > b.x - 12 && px < b.x + b.w + 12 && py > GROUND_Y - b.h - 14) { hit = true; hx = b.x + b.w / 2; break; }
+    }
+    if (!hit) for (const b of bees) {
+      if (Math.abs(px - b.x) < 34 && Math.abs(py - b.y) < 34) { hit = true; hx = b.x; break; }
+    }
+    if (hit) {
+      player.hearts--;
+      player.inv = 1.6;
+      shake = 8;
+      sfx.hurt();
+      player.vy = -520;
+      player.vx = 0;
+      player.x += (px < hx ? -1 : 1) * 95;
+      player.onGround = false;
+      puff(px, py, 16, ["#ff6b8a", "#ffd166", "#fff"], 200, 160, 0.8, 300);
+      if (player.hearts <= 0) { state = "over"; sfx.lose(); }
+    }
+  }
+
+  // ----- reach the castle -----
+  if (player.x >= CASTLE_X + 105) {
+    state = "win";
+    sfx.win();
+    for (let i = 0; i < 90; i++) {
+      particles.push({
+        x: camX + Math.random() * VIEW_W, y: -20 - Math.random() * 250,
+        vx: (Math.random() - 0.5) * 60, vy: 60 + Math.random() * 120,
+        life: 3 + Math.random() * 2, max: 5,
+        r: 3 + Math.random() * 4,
+        c: RAINBOW[Math.floor(Math.random() * RAINBOW.length)],
+        grav: 10,
+      });
+    }
+  }
+
+  // camera
+  const target = player.x - VIEW_W * 0.42;
+  camX += (target - camX) * Math.min(1, dt * 6);
+  camX = Math.max(0, Math.min(WORLD_W - VIEW_W, camX));
+}
+
+/* ============================================================
+   drawing helpers
+   ============================================================ */
+function ellipse(x, y, rx, ry, fill, stroke, lw = 3) {
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+}
+function heart(x, y, s, fill) {
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(s, s);
+  ctx.beginPath();
+  ctx.moveTo(0, 4);
+  ctx.bezierCurveTo(-6, -3, -12, 1, -12, 6);
+  ctx.bezierCurveTo(-12, 12, -5, 16, 0, 21);
+  ctx.bezierCurveTo(5, 16, 12, 12, 12, 6);
+  ctx.bezierCurveTo(12, 1, 6, -3, 0, 4);
+  ctx.closePath();
+  ctx.fillStyle = fill; ctx.fill();
+  ctx.strokeStyle = "#4a3b57"; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.restore();
+}
+const OUT = "#4a3b57"; // cartoon outline color
+
+/* ---------------------------- unicorn ---------------------------- */
+function drawUnicorn(x, y, facing, t, hurtFlicker) {
+  if (hurtFlicker && Math.floor(t * 14) % 2 === 0) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(facing, 1);
+
+  const moving = Math.abs(player.vx) > 1 && player.onGround;
+  const air = !player.onGround;
+  const gallop = moving ? Math.sin(player.runPhase) : 0;
+  const bob = moving ? Math.abs(Math.sin(player.runPhase)) * 3 : Math.sin(t * 2) * 1.5;
+
+  ctx.translate(0, -bob);
+
+  // tail — rainbow swoosh behind
+  const tailWave = Math.sin(t * 3) * 0.15 + (air ? 0.35 : 0);
+  ctx.save();
+  ctx.translate(-32, -44);
+  ctx.rotate(tailWave);
+  for (let i = 0; i < 5; i++) {
+    ctx.beginPath();
+    ctx.moveTo(0, i * 4 - 4);
+    ctx.quadraticCurveTo(-30, i * 5 - 24, -44, i * 6 + 8);
+    ctx.strokeStyle = RAINBOW[i + 1] || RAINBOW[0];
+    ctx.lineWidth = 8;
+    ctx.lineCap = "round";
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // legs (galloping)
+  const legs = [
+    { lx: -20, ph: 0 }, { lx: -10, ph: Math.PI },
+    { lx: 12, ph: Math.PI * 0.5 }, { lx: 22, ph: Math.PI * 1.5 },
+  ];
+  legs.forEach((L, i) => {
+    const swing = air ? (i < 2 ? 0.5 : -0.4) : gallop * Math.sin(L.ph + 1) * 0.45;
+    ctx.save();
+    ctx.translate(L.lx, -34);
+    ctx.rotate(swing);
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+    const lh = 30;
+    ctx.beginPath();
+    // rounded leg
+    ctx.moveTo(-6, 0); ctx.lineTo(-6, lh); ctx.quadraticCurveTo(-6, lh + 6, 0, lh + 6);
+    ctx.quadraticCurveTo(6, lh + 6, 6, lh); ctx.lineTo(6, 0);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // hoof
+    ctx.fillStyle = i % 2 ? "#c86bd6" : "#ff8fb5";
+    ctx.beginPath();
+    ctx.moveTo(-6, lh - 2); ctx.lineTo(6, lh - 2); ctx.lineTo(6, lh); ctx.quadraticCurveTo(6, lh + 6, 0, lh + 6); ctx.quadraticCurveTo(-6, lh + 6, -6, lh);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  });
+
+  // body
+  ellipse(0, -44, 36, 25, "#ffffff", OUT);
+  // tummy highlight
+  ellipse(2, -36, 22, 12, "#fdf3ff", null);
+
+  // neck + head
+  ctx.save();
+  ctx.translate(26, -62);
+  ctx.rotate(-0.15 + (air ? -0.12 : 0));
+  // neck
+  ctx.fillStyle = "#fff"; ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-12, 18);
+  ctx.quadraticCurveTo(-14, -8, 0, -18);
+  ctx.lineTo(14, -8);
+  ctx.quadraticCurveTo(14, 12, 8, 20);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+
+  // head
+  ellipse(6, -24, 17, 15, "#ffffff", OUT);
+  // snout
+  ellipse(19, -19, 9, 7.5, "#ffe9f2", OUT);
+  ctx.fillStyle = OUT;
+  ctx.beginPath(); ctx.arc(21, -21, 1.4, 0, 7); ctx.fill(); // nostril
+  // smile
+  ctx.beginPath(); ctx.arc(18, -16, 4, 0.2, Math.PI - 0.6);
+  ctx.strokeStyle = OUT; ctx.lineWidth = 2; ctx.stroke();
+  // cheek
+  ellipse(11, -14, 4.5, 3, "#ffb6cf", null);
+  // eye
+  ellipse(6, -26, 5.5, 6.5, "#fff", OUT, 2.5);
+  ctx.fillStyle = "#3d78c9";
+  ctx.beginPath(); ctx.arc(7, -25, 4, 0, 7); ctx.fill();
+  ctx.fillStyle = "#1d2340";
+  ctx.beginPath(); ctx.arc(7, -25, 2.2, 0, 7); ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(8.5, -27, 1.5, 0, 7); ctx.fill();
+  // eyelashes
+  ctx.strokeStyle = OUT; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(2, -32); ctx.lineTo(-1, -35); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(5, -33); ctx.lineTo(4, -37); ctx.stroke();
+
+  // ear
+  ctx.fillStyle = "#fff"; ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-6, -34); ctx.quadraticCurveTo(-8, -48, 0, -44); ctx.quadraticCurveTo(3, -40, 1, -34);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = "#ffb6cf";
+  ctx.beginPath();
+  ctx.moveTo(-4.5, -36); ctx.quadraticCurveTo(-6, -44, -1, -41.5); ctx.quadraticCurveTo(0.5, -39, -0.5, -36);
+  ctx.closePath(); ctx.fill();
+
+  // golden horn
+  ctx.save();
+  ctx.translate(4, -37);
+  ctx.rotate(-0.28);
+  const hornG = ctx.createLinearGradient(0, 0, 0, -26);
+  hornG.addColorStop(0, "#f5b333"); hornG.addColorStop(1, "#ffe38a");
+  ctx.fillStyle = hornG; ctx.strokeStyle = OUT; ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-5.5, 0); ctx.lineTo(5.5, 0); ctx.lineTo(0.5, -26);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = "#c9862b"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-4, -6); ctx.lineTo(4.4, -8.5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-2.8, -13); ctx.lineTo(3.2, -15); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-1.6, -19.5); ctx.lineTo(2, -20.8); ctx.stroke();
+  ctx.restore();
+
+  // mane — rainbow curls down the neck
+  const maneCols = ["#ff6b8a", "#ffa94d", "#ffe066", "#8ce99a", "#74c0fc", "#c39bff"];
+  for (let i = 0; i < 6; i++) {
+    const mx = -10 - i * 1.2, my = -34 + i * 9;
+    ellipse(mx, my, 9 - i * 0.5, 8 - i * 0.4, maneCols[i], OUT, 2.5);
+  }
+  // forelock curl
+  ellipse(-2, -40, 7, 6, "#74c0fc", OUT, 2.5);
+  ctx.restore(); // head
+
+  ctx.restore();
+}
+
+/* ---------------------------- bunny ---------------------------- */
+function drawBunny(b, t) {
+  const hop = Math.abs(Math.sin(t * 2.4 + b.phase));
+  const y = GROUND_Y - hop * 16 * b.size;
+  const fur = b.tone < 0.5 ? "#ffffff" : "#efe3d7";
+  ctx.save();
+  ctx.translate(b.x, y);
+  ctx.scale(b.dir * b.size, b.size);
+  // body
+  ellipse(0, -14, 15, 12, fur, OUT, 2.5);
+  // tail
+  ellipse(-14, -12, 5, 5, "#fff", OUT, 2);
+  // head
+  ellipse(10, -24, 10, 9, fur, OUT, 2.5);
+  // ears
+  for (const [ex, rot] of [[6, -0.35], [12, -0.1]]) {
+    ctx.save();
+    ctx.translate(ex, -31);
+    ctx.rotate(rot + Math.sin(t * 2.4 + b.phase) * 0.08);
+    ellipse(0, -9, 3.6, 10, fur, OUT, 2.5);
+    ellipse(0, -8, 1.7, 6.5, "#ffb6cf", null);
+    ctx.restore();
+  }
+  // face
+  ctx.fillStyle = "#1d2340";
+  ctx.beginPath(); ctx.arc(13, -25, 1.8, 0, 7); ctx.fill();
+  ellipse(16.5, -22, 2.2, 1.7, "#ff9ec7", null);
+  ellipse(8, -21, 2.6, 1.8, "#ffcfe0", null); // cheek
+  ctx.restore();
+}
+
+/* ---------------------------- ice cream ---------------------------- */
+function drawIceCream(ic, t) {
+  if (ic.taken) return;
+  const y = ic.y + Math.sin(t * 3 + ic.x) * 5;
+  ctx.save();
+  ctx.translate(ic.x, y);
+  // sparkle halo
+  const tw = (Math.sin(t * 5 + ic.x * 2) + 1) / 2;
+  ctx.globalAlpha = 0.25 + tw * 0.2;
+  ellipse(0, 0, 26 + tw * 4, 26 + tw * 4, "#fff8d9", null);
+  ctx.globalAlpha = 1;
+  // cone
+  ctx.fillStyle = "#e8a75c"; ctx.strokeStyle = OUT; ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-10, -2); ctx.lineTo(10, -2); ctx.lineTo(0, 22);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = "#b97a33"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(-6.5, 4); ctx.lineTo(6.5, 4); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-3.5, 11); ctx.lineTo(3.5, 11); ctx.stroke();
+  // scoop
+  ellipse(0, -9, 11.5, 10, ic.flavor, OUT, 2.5);
+  // swirl top
+  ellipse(-3, -14, 4, 3.5, "#ffffff", null);
+  // cherry
+  ellipse(3, -19, 3.5, 3.5, "#ff5d73", OUT, 2);
+  ctx.restore();
+}
+
+/* ---------------------------- dangers ---------------------------- */
+function drawBush(b) {
+  ctx.save();
+  ctx.translate(b.x + b.w / 2, GROUND_Y);
+  const w = b.w, h = b.h;
+  // blob
+  ctx.fillStyle = "#5e548e";
+  ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-w / 2, 0);
+  ctx.quadraticCurveTo(-w / 2 - 6, -h * 0.7, -w * 0.2, -h * 0.85);
+  ctx.quadraticCurveTo(0, -h * 1.12, w * 0.2, -h * 0.85);
+  ctx.quadraticCurveTo(w / 2 + 6, -h * 0.7, w / 2, 0);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  // thorns
+  ctx.fillStyle = "#3f3866";
+  const spikes = 7;
+  for (let i = 0; i < spikes; i++) {
+    const a = Math.PI * (0.15 + 0.7 * i / (spikes - 1));
+    const bx = -Math.cos(a) * w * 0.42;
+    const by = -Math.sin(a) * h * 0.88;
+    const tx = -Math.cos(a) * (w * 0.42 + 14);
+    const ty = -Math.sin(a) * (h * 0.88 + 16);
+    ctx.beginPath();
+    ctx.moveTo(bx - 5, by + 3); ctx.lineTo(tx, ty); ctx.lineTo(bx + 5, by - 3);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 2; ctx.stroke();
+  }
+  // grumpy eyes
+  ellipse(-10, -h * 0.5, 4, 4.5, "#fff", OUT, 2);
+  ellipse(10, -h * 0.5, 4, 4.5, "#fff", OUT, 2);
+  ctx.fillStyle = "#1d2340";
+  ctx.beginPath(); ctx.arc(-9, -h * 0.5 + 1, 2, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(11, -h * 0.5 + 1, 2, 0, 7); ctx.fill();
+  ctx.strokeStyle = OUT; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(-15, -h * 0.5 - 8); ctx.lineTo(-5, -h * 0.5 - 5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(15, -h * 0.5 - 8); ctx.lineTo(5, -h * 0.5 - 5); ctx.stroke();
+  ctx.restore();
+}
+
+function drawBee(b, t) {
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  const dir = Math.cos(b.phase) >= 0 ? 1 : -1;
+  ctx.scale(dir, 1);
+  // wings
+  const flap = Math.sin(t * 40) * 0.5;
+  ctx.globalAlpha = 0.75;
+  ctx.save(); ctx.translate(-2, -12); ctx.rotate(-0.4 + flap);
+  ellipse(0, -6, 6, 10, "#eaf6ff", OUT, 2); ctx.restore();
+  ctx.save(); ctx.translate(4, -12); ctx.rotate(0.2 - flap);
+  ellipse(0, -6, 6, 10, "#eaf6ff", OUT, 2); ctx.restore();
+  ctx.globalAlpha = 1;
+  // body
+  ellipse(0, 0, 16, 12, "#ffd43b", OUT, 3);
+  // stripes
+  ctx.save();
+  ctx.beginPath(); ctx.ellipse(0, 0, 16, 12, 0, 0, 7); ctx.clip();
+  ctx.fillStyle = "#443014";
+  ctx.fillRect(-8, -14, 6, 28);
+  ctx.fillRect(2, -14, 6, 28);
+  ctx.restore();
+  // stinger
+  ctx.fillStyle = "#443014";
+  ctx.beginPath(); ctx.moveTo(-15, -3); ctx.lineTo(-24, 0); ctx.lineTo(-15, 3); ctx.closePath(); ctx.fill();
+  // face
+  ellipse(10, -3, 3.2, 3.6, "#fff", OUT, 1.8);
+  ctx.fillStyle = "#1d2340";
+  ctx.beginPath(); ctx.arc(11, -2.5, 1.7, 0, 7); ctx.fill();
+  ctx.strokeStyle = OUT; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(6, -8.5); ctx.lineTo(13, -6.5); ctx.stroke(); // angry brow
+  ctx.restore();
+}
+
+/* ---------------------------- castle ---------------------------- */
+function drawCastle(x) {
+  ctx.save();
+  ctx.translate(x, GROUND_Y);
+  const wall = "#ffd9ec", wallDark = "#f7b8d9", roof = "#9d6bd8";
+  ctx.strokeStyle = OUT;
+
+  function tower(tx, w, h) {
+    ctx.fillStyle = wall; ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.rect(tx - w / 2, -h, w, h); ctx.fill(); ctx.stroke();
+    // battlement stripes
+    ctx.fillStyle = wallDark;
+    ctx.fillRect(tx - w / 2 + 4, -h + 8, w - 8, 7);
+    // roof
+    ctx.fillStyle = roof;
+    ctx.beginPath();
+    ctx.moveTo(tx - w / 2 - 9, -h); ctx.lineTo(tx + w / 2 + 9, -h); ctx.lineTo(tx, -h - w * 0.95);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // flag
+    ctx.strokeStyle = OUT; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(tx, -h - w * 0.95); ctx.lineTo(tx, -h - w * 0.95 - 22); ctx.stroke();
+    ctx.fillStyle = "#ff6b8a";
+    const wav = Math.sin(time * 4 + tx) * 3;
+    ctx.beginPath();
+    ctx.moveTo(tx, -h - w * 0.95 - 22);
+    ctx.lineTo(tx + 20, -h - w * 0.95 - 17 + wav);
+    ctx.lineTo(tx, -h - w * 0.95 - 12);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // window
+    ctx.fillStyle = "#8ecbff";
+    ctx.beginPath(); ctx.arc(tx, -h + 34, 8, Math.PI, 0);
+    ctx.lineTo(tx + 8, -h + 46); ctx.lineTo(tx - 8, -h + 46);
+    ctx.closePath(); ctx.fill();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = OUT; ctx.stroke();
+  }
+
+  // main keep
+  ctx.fillStyle = wall; ctx.lineWidth = 3.5; ctx.strokeStyle = OUT;
+  ctx.beginPath(); ctx.rect(45, -150, 210, 150); ctx.fill(); ctx.stroke();
+  // crenellations
+  ctx.fillStyle = wall;
+  for (let i = 0; i < 6; i++) {
+    ctx.beginPath(); ctx.rect(45 + 8 + i * 34, -164, 20, 16); ctx.fill(); ctx.stroke();
+  }
+  tower(45, 74, 200);
+  tower(255, 74, 200);
+  tower(150, 62, 250);
+  // gate
+  ctx.fillStyle = "#a5713f";
+  ctx.beginPath();
+  ctx.moveTo(118, 0); ctx.lineTo(118, -62);
+  ctx.arc(150, -62, 32, Math.PI, 0);
+  ctx.lineTo(182, 0);
+  ctx.closePath(); ctx.fill();
+  ctx.lineWidth = 3.5; ctx.stroke();
+  ctx.strokeStyle = "#7c5028"; ctx.lineWidth = 2;
+  for (const gx of [134, 150, 166]) { ctx.beginPath(); ctx.moveTo(gx, -2); ctx.lineTo(gx, -80); ctx.stroke(); }
+  // heart above gate
+  heart(150, -128, 1.1, "#ff6b8a");
+  ctx.restore();
+}
+
+/* ---------------------------- scenery ---------------------------- */
+function drawTreeFar(tr) {
+  const x = tr.x, h = tr.h;
+  ctx.fillStyle = tr.tone < 0.5 ? "#79b791" : "#8fc6a0";
+  ctx.beginPath();
+  ctx.moveTo(x - h * 0.36, GROUND_Y);
+  ctx.lineTo(x + h * 0.36, GROUND_Y);
+  ctx.lineTo(x, GROUND_Y - h);
+  ctx.closePath(); ctx.fill();
+}
+function drawTreeNear(tr) {
+  const x = tr.x, h = tr.h;
+  // trunk
+  ctx.fillStyle = "#9c6b4a"; ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.rect(x - 9, GROUND_Y - h * 0.42, 18, h * 0.42); ctx.fill(); ctx.stroke();
+  if (tr.pine) {
+    ctx.fillStyle = tr.tone < 0.5 ? "#4f9d69" : "#5fae74";
+    for (let i = 0; i < 3; i++) {
+      const w = h * (0.5 - i * 0.11), yy = GROUND_Y - h * 0.3 - i * h * 0.22;
+      ctx.beginPath();
+      ctx.moveTo(x - w, yy); ctx.lineTo(x + w, yy); ctx.lineTo(x, yy - h * 0.34);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  } else {
+    const c = tr.tone < 0.5 ? "#5fae74" : "#74c286";
+    ellipse(x, GROUND_Y - h * 0.62, h * 0.34, h * 0.3, c, OUT);
+    ellipse(x - h * 0.22, GROUND_Y - h * 0.5, h * 0.22, h * 0.2, c, OUT);
+    ellipse(x + h * 0.22, GROUND_Y - h * 0.52, h * 0.23, h * 0.2, c, OUT);
+  }
+}
+function drawCloud(c) {
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.scale(c.s, c.s);
+  ctx.fillStyle = "rgba(255,255,255,.9)";
+  ellipse(0, 0, 34, 18, "rgba(255,255,255,.92)", null);
+  ellipse(-24, 6, 20, 12, "rgba(255,255,255,.92)", null);
+  ellipse(24, 6, 22, 13, "rgba(255,255,255,.92)", null);
+  ctx.restore();
+}
+function drawFlower(f) {
+  ctx.save();
+  ctx.translate(f.x, GROUND_Y + 14);
+  ctx.scale(f.s, f.s);
+  ctx.fillStyle = f.c;
+  for (let i = 0; i < 5; i++) {
+    const a = i / 5 * Math.PI * 2;
+    ellipse(Math.cos(a) * 4, Math.sin(a) * 4, 3, 3, f.c, null);
+  }
+  ellipse(0, 0, 2.5, 2.5, "#fff3ae", null);
+  ctx.restore();
+}
+
+/* ---------------------------- render ---------------------------- */
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function render() {
+  ctx.save();
+  if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+
+  // sky
+  const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  sky.addColorStop(0, "#aee3ff");
+  sky.addColorStop(0.6, "#d8f1ff");
+  sky.addColorStop(1, "#fdf0ff");
+  ctx.fillStyle = sky;
+  ctx.fillRect(-10, -10, VIEW_W + 20, VIEW_H + 20);
+
+  // sun
+  ctx.save();
+  ctx.translate(820 - camX * 0.05, 80);
+  ellipse(0, 0, 38, 38, "#ffe9a3", null);
+  ellipse(0, 0, 28, 28, "#ffdf7e", null);
+  ctx.restore();
+
+  // clouds (slow parallax)
+  ctx.save();
+  ctx.translate(-camX * 0.25, 0);
+  clouds.forEach(drawCloud);
+  ctx.restore();
+
+  // far forest
+  ctx.save();
+  ctx.translate(-camX * 0.5, 0);
+  treesFar.forEach(t => { if (t.x * 1 > camX * 0.5 - 200 && t.x < camX * 0.5 + VIEW_W + 200) drawTreeFar(t); });
+  ctx.restore();
+
+  // world layer
+  ctx.save();
+  ctx.translate(-camX, 0);
+
+  const x0 = camX - 150, x1 = camX + VIEW_W + 150;
+  const vis = (o, pad = 150) => o.x > x0 - pad && o.x < x1 + pad;
+
+  // ground
+  ctx.fillStyle = "#8fd274";
+  ctx.fillRect(camX - 10, GROUND_Y, VIEW_W + 20, VIEW_H - GROUND_Y + 10);
+  ctx.fillStyle = "#6dbb58";
+  ctx.fillRect(camX - 10, GROUND_Y, VIEW_W + 20, 12);
+  ctx.strokeStyle = OUT; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(camX - 10, GROUND_Y); ctx.lineTo(camX + VIEW_W + 10, GROUND_Y); ctx.stroke();
+
+  treesNear.forEach(t => { if (vis(t, 250)) drawTreeNear(t); });
+  flowers.forEach(f => { if (vis(f)) drawFlower(f); });
+  drawCastle(CASTLE_X);
+  bunnies.forEach(b => { if (vis(b)) drawBunny(b, time); });
+  bushes.forEach(b => { if (vis(b)) drawBush(b); });
+  icecreams.forEach(ic => { if (vis(ic)) drawIceCream(ic, time); });
+  bees.forEach(b => { if (vis(b)) drawBee(b, time); });
+
+  drawUnicorn(player.x, player.y, player.facing, time, player.inv > 0);
+
+  // particles (world space)
+  particles.forEach(p => {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = p.c;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+
+  ctx.restore(); // world layer
+  ctx.restore(); // shake
+
+  drawHUD();
+  if (state === "title") drawTitle();
+  else if (state === "over") drawOverlay("Oh no! 💔", "The forest dangers got our unicorn...", "Press SPACE or tap to try again");
+  else if (state === "win") drawWin();
+}
+
+function drawHUD() {
+  if (state === "title") return;
+  // hearts
+  for (let i = 0; i < 3; i++) {
+    heart(30 + i * 34, 18, 1.15, i < player.hearts ? "#ff6b8a" : "#d8d0e0");
+  }
+  // ice cream counter
+  ctx.save();
+  ctx.translate(0, 0);
+  roundRect(120, 14, 118, 34, 17);
+  ctx.fillStyle = "rgba(255,255,255,.82)"; ctx.fill();
+  ctx.strokeStyle = OUT; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.save();
+  ctx.translate(142, 32); ctx.scale(0.75, 0.75);
+  drawIceCream({ x: 0, y: 0, taken: false, flavor: "#ff9ec7" }, 0);
+  ctx.restore();
+  ctx.fillStyle = OUT;
+  ctx.font = "bold 20px 'Comic Sans MS', cursive, sans-serif";
+  ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  ctx.fillText(`${player.score} / ${TOTAL_ICE}`, 162, 32);
+  ctx.restore();
+
+  // progress bar to the castle
+  const bx = VIEW_W - 300, bw = 250, by = 26;
+  roundRect(bx, by - 5, bw, 10, 5);
+  ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.fill();
+  ctx.strokeStyle = OUT; ctx.lineWidth = 2; ctx.stroke();
+  const prog = Math.max(0, Math.min(1, (player.x - 160) / (CASTLE_X + 105 - 160)));
+  if (prog > 0.01) {
+    roundRect(bx, by - 5, bw * prog, 10, 5);
+    ctx.fillStyle = "#c86bd6"; ctx.fill();
+  }
+  // castle icon
+  ctx.fillStyle = OUT;
+  ctx.font = "20px sans-serif"; ctx.textAlign = "left";
+  ctx.fillText("🏰", bx + bw + 8, by + 2);
+  // unicorn dot
+  ellipse(bx + bw * prog, by, 7, 7, "#fff", OUT, 2.5);
+  ellipse(bx + bw * prog, by, 3, 3, "#ff9ec7", null);
+}
+
+function overlayPanel(h) {
+  ctx.fillStyle = "rgba(43,26,64,.45)";
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  const w = 620, x = (VIEW_W - w) / 2, y = (VIEW_H - h) / 2;
+  roundRect(x, y, w, h, 24);
+  ctx.fillStyle = "rgba(255,250,255,.96)"; ctx.fill();
+  ctx.strokeStyle = "#c86bd6"; ctx.lineWidth = 5; ctx.stroke();
+  return y;
+}
+
+function drawTitle() {
+  const y = overlayPanel(330);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "#c8467e";
+  ctx.font = "bold 44px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("🦄 Unicorn Ice Cream Dash 🍦", VIEW_W / 2, y + 58);
+  ctx.fillStyle = OUT;
+  ctx.font = "22px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("Collect every ice cream and gallop through", VIEW_W / 2, y + 118);
+  ctx.fillText("the bunny forest to reach the candy castle!", VIEW_W / 2, y + 148);
+  ctx.fillText("⚠️ Watch out for thorn bushes and grumpy bees!", VIEW_W / 2, y + 190);
+  ctx.font = "20px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillStyle = "#7a5f96";
+  ctx.fillText("← → / A D  move   •   SPACE / ↑  jump (twice for double jump!)", VIEW_W / 2, y + 238);
+  const blink = (Math.sin(time * 4) + 1) / 2;
+  ctx.globalAlpha = 0.5 + blink * 0.5;
+  ctx.fillStyle = "#c8467e";
+  ctx.font = "bold 24px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("Press SPACE or tap to start!", VIEW_W / 2, y + 288);
+  ctx.globalAlpha = 1;
+}
+
+function drawOverlay(title, sub, action) {
+  const y = overlayPanel(240);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "#c8467e";
+  ctx.font = "bold 42px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(title, VIEW_W / 2, y + 62);
+  ctx.fillStyle = OUT;
+  ctx.font = "22px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(sub, VIEW_W / 2, y + 120);
+  const blink = (Math.sin(time * 4) + 1) / 2;
+  ctx.globalAlpha = 0.5 + blink * 0.5;
+  ctx.fillStyle = "#7a5f96";
+  ctx.font = "bold 22px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(action, VIEW_W / 2, y + 180);
+  ctx.globalAlpha = 1;
+}
+
+function drawWin() {
+  const y = overlayPanel(300);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "#c8467e";
+  ctx.font = "bold 42px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("🏰 You made it home! 🎉", VIEW_W / 2, y + 60);
+  ctx.fillStyle = OUT;
+  ctx.font = "26px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`Ice creams collected: ${player.score} / ${TOTAL_ICE}`, VIEW_W / 2, y + 122);
+  // star rating
+  const ratio = player.score / TOTAL_ICE;
+  const stars = ratio >= 0.999 ? 3 : ratio >= 0.6 ? 2 : 1;
+  ctx.font = "40px sans-serif";
+  let starTxt = "";
+  for (let i = 0; i < 3; i++) starTxt += i < stars ? "⭐" : "☆";
+  ctx.fillText(starTxt, VIEW_W / 2, y + 178);
+  const blink = (Math.sin(time * 4) + 1) / 2;
+  ctx.globalAlpha = 0.5 + blink * 0.5;
+  ctx.fillStyle = "#7a5f96";
+  ctx.font = "bold 22px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("Press SPACE or tap to play again", VIEW_W / 2, y + 240);
+  ctx.globalAlpha = 1;
+}
+
+requestAnimationFrame(frame);
+
+// tiny hook for automated smoke tests
+window.__test = { player, bushes, warp: (x) => { player.x = x; }, get state() { return state; }, start: startGame };
+</script>
+</body>
+</html>
