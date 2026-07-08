@@ -15,6 +15,14 @@ Each world has its own scenery, colours and drifting weather:
 
 Bees buzz a little faster and obstacles pack a little tighter as you go.
 
+## Speedrun timer ⏱
+
+A live timer runs at the top of the screen and only ticks while you're
+actually playing (it pauses on the between-world screens). Each world shows
+its split time, and finishing all four shows your total **finish time**. Your
+best time is saved in the browser and shown on the title screen — beat it for
+a `🏆 New best time!`
+
 ## Play
 
 Just open [`index.html`](index.html) in any modern browser — no build step,

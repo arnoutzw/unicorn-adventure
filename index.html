@@ -98,6 +98,21 @@ function mulberry32(a) {
 let rng = mulberry32(20260708);
 const R = (lo, hi) => lo + rng() * (hi - lo);
 
+/* ---------- speedrun timer helpers ---------- */
+function fmtTime(s) {
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  const cs = Math.floor((s * 100) % 100);
+  return (m > 0 ? m + ":" + String(sec).padStart(2, "0") : String(sec)) + "." + String(cs).padStart(2, "0");
+}
+function loadBest() {
+  try { const v = localStorage.getItem("unicornDashBest"); return v ? parseFloat(v) : null; }
+  catch (e) { return null; }
+}
+function saveBest(t) {
+  try { localStorage.setItem("unicornDashBest", String(t)); } catch (e) {}
+}
+
 /* ---------------------------- audio ---------------------------- */
 let actx = null;
 function ensureAudio() {
@@ -346,6 +361,12 @@ let camX = 0;
 let shake = 0;
 let bannerT = 0;          // level-name banner timer
 let collectedAll = 0, totalAll = 0, hurtAll = 0;   // cumulative across the run
+let runTime = 0;          // total speedrun time (ticks only while playing)
+let levelTime = 0;        // time in the current world
+let lastSplit = 0;        // split time of the world just finished
+let newBest = false;      // set when a run beats the saved best time
+const splits = [];        // per-world split times
+let bestTime = loadBest();
 const particles = [];
 
 function uiAdvance() {
@@ -361,10 +382,12 @@ function resetPlayer() {
   particles.length = 0;
   camX = 0;
   bannerT = 2.0;
+  levelTime = 0;        // fresh split for this world
   jumpQueued = false;   // don't let the start/continue keypress trigger a jump
 }
 function startGame() {
   collectedAll = 0; totalAll = 0; hurtAll = 0;
+  runTime = 0; splits.length = 0; newBest = false;
   buildLevel(0);
   resetPlayer();
   state = "play";
@@ -455,6 +478,10 @@ function update(dt) {
   if (shake > 0) shake = Math.max(0, shake - dt * 30);
 
   if (state !== "play") { jumpQueued = false; return; }
+
+  // speedrun clock — only advances during actual play
+  runTime += dt;
+  levelTime += dt;
 
   // ----- movement -----
   const left = keys["ArrowLeft"] || keys["KeyA"];
@@ -569,7 +596,12 @@ function update(dt) {
     collectedAll += player.score;
     totalAll += TOTAL_ICE;
     hurtAll += player.bunniesHurt;
+    lastSplit = levelTime;
+    splits.push(levelTime);
     state = (levelIndex < LEVELS.length - 1) ? "levelclear" : "win";
+    if (state === "win" && (bestTime === null || runTime < bestTime)) {
+      newBest = true; bestTime = runTime; saveBest(bestTime);
+    }
     sfx.win();
     for (let i = 0; i < 90; i++) {
       particles.push({
@@ -1253,15 +1285,30 @@ function drawHUD() {
   ctx.fillText(`${player.score} / ${TOTAL_ICE}`, 162, 32);
   ctx.restore();
 
-  // world label + gentle-to-bunnies note
-  ctx.fillStyle = "rgba(74,59,87,.85)";
-  ctx.font = "bold 15px 'Comic Sans MS', cursive, sans-serif";
+  // speedrun timer pill (centered up top)
+  const tw = 132, tx = VIEW_W / 2 - tw / 2, ty = 12;
+  roundRect(tx, ty, tw, 34, 17);
+  ctx.fillStyle = "rgba(255,255,255,.82)"; ctx.fill();
+  ctx.strokeStyle = OUT; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.fillStyle = OUT;
+  ctx.font = "18px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  ctx.fillText("⏱", tx + 12, ty + 18);
+  ctx.font = "bold 19px ui-monospace, 'Menlo', monospace";
+  ctx.fillText(fmtTime(runTime), tx + 40, ty + 18);
+
+  // world label + gentle-to-bunnies note (bottom-left, out of the top row)
+  ctx.fillStyle = "rgba(255,255,255,.9)";
+  ctx.font = "bold 16px 'Comic Sans MS', cursive, sans-serif";
   ctx.textAlign = "left"; ctx.textBaseline = "middle";
-  ctx.fillText(`World ${levelIndex + 1}/${LEVELS.length} · ${theme.name}`, 258, 24);
+  ctx.lineWidth = 3; ctx.strokeStyle = "rgba(74,59,87,.55)";
+  const lbl = `World ${levelIndex + 1}/${LEVELS.length} · ${theme.name}`;
+  ctx.strokeText(lbl, 16, VIEW_H - 22);
+  ctx.fillText(lbl, 16, VIEW_H - 22);
   if (player.bunniesHurt > 0) {
-    ctx.fillStyle = "#c8467e";
     ctx.font = "14px 'Comic Sans MS', cursive, sans-serif";
-    ctx.fillText(`🐰💔 ${player.bunniesHurt}`, 258, 42);
+    const bh = `🐰💔 ${player.bunniesHurt}`;
+    ctx.strokeText(bh, 260, VIEW_H - 22);
+    ctx.fillStyle = "#ffd0e4"; ctx.fillText(bh, 260, VIEW_H - 22);
   }
 
   // progress bar to the castle
@@ -1309,6 +1356,11 @@ function drawTitle() {
   ctx.font = "20px 'Comic Sans MS', cursive, sans-serif";
   ctx.fillText("← → / A D  move   •   SPACE / ↑  jump", VIEW_W / 2, y + 236);
   ctx.fillText("Double-jump to reach the floating sky platforms! ☁️🍦", VIEW_W / 2, y + 262);
+  if (bestTime !== null) {
+    ctx.fillStyle = "#e0a200";
+    ctx.font = "bold 18px 'Comic Sans MS', cursive, sans-serif";
+    ctx.fillText(`🏆 Best speedrun: ${fmtTime(bestTime)}`, VIEW_W / 2, y + 292);
+  }
   const blink = (Math.sin(time * 4) + 1) / 2;
   ctx.globalAlpha = 0.5 + blink * 0.5;
   ctx.fillStyle = "#c8467e";
@@ -1342,7 +1394,7 @@ function starsFor(collected, total, hurt) {
 }
 
 function drawLevelClear() {
-  const y = overlayPanel(320);
+  const y = overlayPanel(348);
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.fillStyle = "#c8467e";
   ctx.font = "bold 40px 'Comic Sans MS', cursive, sans-serif";
@@ -1354,15 +1406,18 @@ function drawLevelClear() {
   ctx.font = "36px sans-serif";
   let st = ""; for (let i = 0; i < 3; i++) st += i < stars ? "⭐" : "☆";
   ctx.fillText(st, VIEW_W / 2, y + 152);
-  ctx.font = "19px 'Comic Sans MS', cursive, sans-serif";
+  ctx.font = "18px 'Comic Sans MS', cursive, sans-serif";
   ctx.fillStyle = player.bunniesHurt > 0 ? "#c8467e" : "#4a9d6b";
   ctx.fillText(player.bunniesHurt > 0
     ? `You startled ${player.bunniesHurt} bunny${player.bunniesHurt > 1 ? "s" : ""} — try to hop over them!`
-    : "You were kind to every bunny! 🐰💕", VIEW_W / 2, y + 194);
+    : "You were kind to every bunny! 🐰💕", VIEW_W / 2, y + 190);
+  ctx.fillStyle = "#4a3b57";
+  ctx.font = "bold 19px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`⏱ World time ${fmtTime(lastSplit)}   ·   Total ${fmtTime(runTime)}`, VIEW_W / 2, y + 224);
   const next = LEVELS[levelIndex + 1].theme.name;
   ctx.fillStyle = "#7a5f96";
-  ctx.font = "bold 21px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText(`Next world: ${next}`, VIEW_W / 2, y + 234);
+  ctx.font = "bold 20px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`Next world: ${next}`, VIEW_W / 2, y + 256);
   const blink = (Math.sin(time * 4) + 1) / 2;
   ctx.globalAlpha = 0.5 + blink * 0.5;
   ctx.fillStyle = "#c8467e";
@@ -1372,30 +1427,45 @@ function drawLevelClear() {
 }
 
 function drawWin() {
-  const y = overlayPanel(320);
+  const y = overlayPanel(374);
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.fillStyle = "#c8467e";
-  ctx.font = "bold 40px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText("👑 All worlds complete! 🎉", VIEW_W / 2, y + 54);
+  ctx.font = "bold 38px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("👑 All worlds complete! 🎉", VIEW_W / 2, y + 50);
   ctx.fillStyle = OUT;
-  ctx.font = "24px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText(`Total ice creams: ${collectedAll} / ${totalAll}`, VIEW_W / 2, y + 106);
+  ctx.font = "23px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(`Total ice creams: ${collectedAll} / ${totalAll}`, VIEW_W / 2, y + 96);
   // overall star rating across the whole adventure
   const stars = starsFor(collectedAll, totalAll, hurtAll);
-  ctx.font = "40px sans-serif";
+  ctx.font = "36px sans-serif";
   let starTxt = "";
   for (let i = 0; i < 3; i++) starTxt += i < stars ? "⭐" : "☆";
-  ctx.fillText(starTxt, VIEW_W / 2, y + 154);
-  ctx.font = "19px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText(starTxt, VIEW_W / 2, y + 138);
+  // finishing time + best
+  ctx.font = "bold 26px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillStyle = "#4a3b57";
+  ctx.fillText(`⏱ Finish time: ${fmtTime(runTime)}`, VIEW_W / 2, y + 180);
+  ctx.font = "18px 'Comic Sans MS', cursive, sans-serif";
+  if (newBest) {
+    const glow = 0.6 + 0.4 * ((Math.sin(time * 6) + 1) / 2);
+    ctx.globalAlpha = glow;
+    ctx.fillStyle = "#e0a200";
+    ctx.fillText("🏆 New best time!", VIEW_W / 2, y + 210);
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.fillStyle = "#7a5f96";
+    ctx.fillText(`Best: ${fmtTime(bestTime)}`, VIEW_W / 2, y + 210);
+  }
+  ctx.font = "17px 'Comic Sans MS', cursive, sans-serif";
   ctx.fillStyle = hurtAll > 0 ? "#c8467e" : "#4a9d6b";
   ctx.fillText(hurtAll > 0
     ? `Bunnies startled: ${hurtAll} — hop over them for a perfect run!`
-    : "A perfect gentle journey — no bunny was trampled! 🐰💕", VIEW_W / 2, y + 198);
+    : "A perfect gentle journey — no bunny was trampled! 🐰💕", VIEW_W / 2, y + 240);
   const blink = (Math.sin(time * 4) + 1) / 2;
   ctx.globalAlpha = 0.5 + blink * 0.5;
   ctx.fillStyle = "#7a5f96";
-  ctx.font = "bold 22px 'Comic Sans MS', cursive, sans-serif";
-  ctx.fillText("Press SPACE or tap to play again", VIEW_W / 2, y + 248);
+  ctx.font = "bold 21px 'Comic Sans MS', cursive, sans-serif";
+  ctx.fillText("Press SPACE or tap to play again", VIEW_W / 2, y + 286);
   ctx.globalAlpha = 1;
 }
 
@@ -1408,6 +1478,8 @@ window.__test = {
   get state() { return state; },
   get level() { return levelIndex; },
   get theme() { return theme.name; },
+  get runTime() { return runTime; },
+  get bestTime() { return bestTime; },
   start: startGame,
 };
 </script>
